@@ -1,8 +1,13 @@
 name: Isolated maintenance scale validation
 
-# Manual only: keeps multi-GiB synthetic data out of routine PR builds.
+# Opt-in only: manual dispatch or a named validation branch. Ordinary PRs never run this.
 # Every file is generated inside the disposable GitHub Actions runner.
 on:
+  push:
+    branches:
+      - 'validation/maintenance-scale-100k'
+      - 'validation/maintenance-scale-1m'
+      - 'validation/maintenance-scale-5m'
   workflow_dispatch:
     inputs:
       history_rows:
@@ -42,7 +47,7 @@ jobs:
       - name: Guard temporary disk headroom
         shell: bash
         env:
-          HISTORY_ROWS: ${{ inputs.history_rows }}
+          HISTORY_ROWS: ${{ github.event_name == 'push' && github.ref_name == 'validation/maintenance-scale-5m' && '5000000' || github.event_name == 'push' && github.ref_name == 'validation/maintenance-scale-1m' && '1000000' || github.event_name == 'push' && '100000' || inputs.history_rows }}
         run: |
           set -euo pipefail
           FREE_KIB="$(df -Pk . | awk 'NR==2 { print $4 }')"
@@ -64,7 +69,7 @@ jobs:
 
       - name: Full isolated STRICT compaction and verification
         env:
-          FG_COMPACTION_VALIDATION_ROWS: ${{ inputs.history_rows }}
+          FG_COMPACTION_VALIDATION_ROWS: ${{ github.event_name == 'push' && github.ref_name == 'validation/maintenance-scale-5m' && '5000000' || github.event_name == 'push' && github.ref_name == 'validation/maintenance-scale-1m' && '1000000' || github.event_name == 'push' && '100000' || inputs.history_rows }}
         run: |
           ./gradlew --no-daemon --info test --tests             'org.pinnaclesmp.fragguard.AutomaticCompactionActivationTest.strictAutomaticallyPreservesOriginalAndActivatesVerifiedHistory'
 
@@ -76,7 +81,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: maintenance-scale-${{ inputs.history_rows }}-${{ github.sha }}
+          name: maintenance-scale-${{ github.event_name == 'push' && github.ref_name == 'validation/maintenance-scale-5m' && '5000000' || github.event_name == 'push' && github.ref_name == 'validation/maintenance-scale-1m' && '1000000' || github.event_name == 'push' && '100000' || inputs.history_rows }}-${{ github.sha }}
           path: |
             build/test-results/test/
             build/reports/tests/test/
