@@ -72,9 +72,11 @@ class IsolatedMaintenanceLifecycleDeathTest {
                         folder, recovered.snapshot()));
                 assertEquals(originalHash, OnlineDatabaseCompaction.fileSha256(original));
                 assertEquals(candidateHash, OnlineDatabaseCompaction.fileSha256(candidate));
-                assertFalse(Files.list(folder).anyMatch(f ->
-                        f.getFileName().toString().startsWith("fragguard-original-")),
-                        "The original must not have been moved without a clean shutdown receipt");
+                try (var entries = Files.list(folder)) {
+                    assertFalse(entries.anyMatch(f ->
+                            f.getFileName().toString().startsWith("fragguard-original-")),
+                            "The original must not move without a clean shutdown receipt");
+                }
             }
             // A second process opening the durable failed state must also fail closed.
             try (MaintenanceCoordinator again = MaintenanceCoordinator.open(folder)) {
