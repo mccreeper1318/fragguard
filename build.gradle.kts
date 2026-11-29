@@ -49,7 +49,9 @@ tasks {
             .orElse("3000")
         inputs.property("fgCompactionValidationRows", compactionValidationRows)
         environment("FG_COMPACTION_VALIDATION_ROWS", compactionValidationRows.get())
-        // #216 subprocess crash tests launch a fresh JVM with the same test dependencies.\n        systemProperty("fg.test.runtimeClasspath", sourceSets["test"].runtimeClasspath.asPath)\n        // sqlite-jdbc uses JNI. Explicit access allows tests to pass even when
+        // #216 subprocess crash tests launch a fresh JVM with the same test dependencies.
+        systemProperty("fg.test.runtimeClasspath", sourceSets["test"].runtimeClasspath.asPath)
+        // sqlite-jdbc uses JNI. Explicit access allows tests to pass even when
         // future Java releases deny unapproved native access by default.
         jvmArgs("--enable-native-access=ALL-UNNAMED", "--illegal-native-access=deny")
         // Print the full exception for failures in safety-critical SQLite
