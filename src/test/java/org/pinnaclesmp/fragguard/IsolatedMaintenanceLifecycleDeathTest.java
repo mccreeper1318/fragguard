@@ -84,7 +84,7 @@ class IsolatedMaintenanceLifecycleDeathTest {
                 assertTrue(again.blocksNewJobs());
             }
             System.out.println("FG #216 lifecycle hard-kill PASS: phase=" + interruption
-                    + " originalRows=15 candidateUntrusted=true");
+                    + " historySeedRows=12 candidateUntrusted=true");
         }
     }
 
