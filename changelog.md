@@ -4,6 +4,7 @@
 
 
 ### Added
+- Added isolated maintenance JVM-crash recovery, 20k-write/2k-cleanup tests and opt-in synthetic scale workflow (#216).
 - Added one-command STRICT SQLite release validation and owner evidence checklist (#208).
 - Added one-command automatic STRICT maintenance with preflight consent, paused-logging warnings and safe abandoned-candidate quarantine (#207).
 - Added automatic verified SQLite backup and restart-time activation, with crash-safe sidecar journal and preserved completed-candidate archives (#206).
