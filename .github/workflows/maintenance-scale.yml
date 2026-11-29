@@ -1,0 +1,83 @@
+name: Isolated maintenance scale validation
+
+# Manual only: keeps multi-GiB synthetic data out of routine PR builds.
+# Every file is generated inside the disposable GitHub Actions runner.
+on:
+  workflow_dispatch:
+    inputs:
+      history_rows:
+        description: "Synthetic block-history records; choose within available runner capacity"
+        type: choice
+        required: true
+        default: "100000"
+        options:
+          - "100000"
+          - "1000000"
+          - "5000000"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: isolated-maintenance-scale-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  sqlite-scale:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Java 25
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Install Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
+      - name: Guard temporary disk headroom
+        shell: bash
+        env:
+          HISTORY_ROWS: ${{ inputs.history_rows }}
+        run: |
+          set -euo pipefail
+          FREE_KIB="$(df -Pk . | awk 'NR==2 { print $4 }')"
+          # Conservative headroom thresholds include the source, candidate,
+          # original backup and SQLite temporary files. They are NOT a quota
+          # or an actual peak-space guarantee.
+          case "$HISTORY_ROWS" in
+            100000)  MIN_KIB=$((3 * 1024 * 1024));;
+            1000000) MIN_KIB=$((7 * 1024 * 1024));;
+            5000000) MIN_KIB=$((14 * 1024 * 1024));;
+            *) echo "Unsupported synthetic test size"; exit 2;;
+          esac
+          echo "Synthetic history rows: $HISTORY_ROWS"
+          echo "Free KiB: $FREE_KIB; required start headroom KiB: $MIN_KIB"
+          if (( FREE_KIB < MIN_KIB )); then
+            echo "Refusing scale run: disposable runner lacks conservative headroom"
+            exit 1
+          fi
+
+      - name: Full isolated STRICT compaction and verification
+        env:
+          FG_COMPACTION_VALIDATION_ROWS: ${{ inputs.history_rows }}
+        run: |
+          ./gradlew --no-daemon --info test --tests             'org.pinnaclesmp.fragguard.AutomaticCompactionActivationTest.strictAutomaticallyPreservesOriginalAndActivatesVerifiedHistory'
+
+      - name: Report runner storage
+        if: always()
+        run: df -h . || true
+
+      - name: Publish synthetic test reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: maintenance-scale-${{ inputs.history_rows }}-${{ github.sha }}
+          path: |
+            build/test-results/test/
+            build/reports/tests/test/
+          if-no-files-found: warn
