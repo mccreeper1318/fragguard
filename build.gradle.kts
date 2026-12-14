@@ -20,11 +20,11 @@ dependencies {
     compileOnly("io.papermc.paper:paper-api:26.3.build.241-stable")
     // Paper provides SQLite JDBC at server runtime; do not shade a conflicting
     // copy into FragGuard. Compile/test with a pinned version for local CI.
-    compileOnly("org.xerial:sqlite-jdbc:3.54.1.0")
+    compileOnly("org.xerial:sqlite-jdbc:3.55.0.0")
     implementation("org.slf4j:slf4j-nop:2.0.20")
 
     testImplementation("io.papermc.paper:paper-api:26.3.build.241-stable")
-    testImplementation("org.xerial:sqlite-jdbc:3.54.1.0")
+    testImplementation("org.xerial:sqlite-jdbc:3.55.0.0")
     testImplementation("org.junit.jupiter:junit-jupiter:6.1.3")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher:6.1.3")
     testImplementation("org.mockito:mockito-core:5.24.0")
