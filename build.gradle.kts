@@ -27,7 +27,7 @@ dependencies {
     testImplementation("org.xerial:sqlite-jdbc:3.54.1.0")
     testImplementation("org.junit.jupiter:junit-jupiter:6.1.3")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher:6.1.3")
-    testImplementation("org.mockito:mockito-core:5.24.0")
+    testImplementation("org.mockito:mockito-core:5.25.0")
 }
 
 dependencyLocking {
