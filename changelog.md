@@ -3,7 +3,9 @@
 ## 26.4-1.2.3
 
 ### Changed
+- Updated Mockito to 5.25.0 and Gradle wrapper to 9.9.3 (#219).
 - Updated Gradle setup action to 6.5.0 (#229).
+- Updated SQLite JDBC compile/test dependency to 3.55.0.0 (#230).
 
 ## 26.3-1.2.2
 
