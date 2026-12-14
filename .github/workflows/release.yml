@@ -127,6 +127,20 @@ jobs:
             exit 1
           fi
 
+          # The locked Paper API must match the release's Minecraft prefix.
+          # Refuse stable releases (including hotfixes) using experimental builds.
+          if [[ "$TAG_IS_PRERELEASE" == "false" ]]; then
+            PAPER_VERSION="${BASE_VERSION%%-*}"
+            PAPER_LOCK="$(grep '^io\.papermc\.paper:paper-api:' gradle.lockfile || true)"
+            PAPER_LOCK_PREFIX="io.papermc.paper:paper-api:$PAPER_VERSION.build."
+            PAPER_BUILD="${PAPER_LOCK#"$PAPER_LOCK_PREFIX"}"
+            if [[ "$PAPER_LOCK" != "$PAPER_LOCK_PREFIX"* || ! "$PAPER_BUILD" =~ ^[0-9]+-(stable|recommended)=[^[:space:]]+$ ]]; then
+              echo "Stable release requires a locked stable Paper $PAPER_VERSION API."
+              echo "Found: $PAPER_LOCK"
+              exit 1
+            fi
+          fi
+
           echo "tag=$RAW_TAG" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "base_version=$BASE_VERSION" >> "$GITHUB_OUTPUT"
