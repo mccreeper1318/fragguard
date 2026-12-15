@@ -1037,6 +1037,46 @@ class BlockChangeListenerTest {
     }
 
     @Test
+    void dispenserFertilizeKeepsOnlyUncapturedGrowthBlocks() {
+        try (DeferredChangeHarness harness = new DeferredChangeHarness()) {
+            Block crop = harness.dispenseTarget("minecraft:wheat[age=1]");
+            Block extra = harness.block(21, 71, 20, "minecraft:air", "minecraft:air");
+            setData(extra, "minecraft:air");
+            harness.listener.onBlockDispense(harness.dispense(crop, Material.BONE_MEAL));
+
+            BlockGrowEvent grow = mock(BlockGrowEvent.class);
+            when(grow.getBlock()).thenReturn(crop);
+            harness.listener.onBlockGrow(grow);
+
+            BlockFertilizeEvent fertilize = mock(BlockFertilizeEvent.class);
+            when(fertilize.getBlock()).thenReturn(crop);
+            List<BlockState> states = List.of(harness.state(crop), harness.state(extra));
+            when(fertilize.getBlocks()).thenReturn(states);
+            harness.listener.onBlockFertilize(fertilize);
+            setData(crop, "minecraft:wheat[age=3]");
+            setData(extra, "minecraft:short_grass");
+            harness.runAllTasks();
+
+            ArgumentCaptor<BlockChange> changes = ArgumentCaptor.forClass(BlockChange.class);
+            verify(harness.database, times(2)).insertAsync(changes.capture());
+            assertEquals(List.of(ChangeAction.BLOCK_GROW, ChangeAction.FERTILIZE),
+                    changes.getAllValues().stream().map(BlockChange::action).toList());
+        }
+    }
+
+    @Test
+    void dispenserFallbackDoesNotWriteAfterMaintenanceFreezes() {
+        try (DeferredChangeHarness harness = new DeferredChangeHarness()) {
+            Block target = harness.dispenseTarget("minecraft:air");
+            harness.listener.onBlockDispense(harness.dispense(target, Material.STONE));
+            setData(target, "minecraft:stone");
+            when(harness.database.maintenanceWritesPaused()).thenReturn(true);
+            harness.runNextTick();
+            verify(harness.database, never()).insertAsync(any());
+        }
+    }
+
+    @Test
     void multipleDispenseAttemptsInOneTickRecordOneNetChange() {
         try (DeferredChangeHarness harness = new DeferredChangeHarness()) {
             Block target = harness.dispenseTarget("minecraft:stone");

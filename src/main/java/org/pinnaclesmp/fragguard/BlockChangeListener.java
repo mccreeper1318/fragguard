@@ -555,11 +555,7 @@ final class BlockChangeListener implements Listener {
             return;
         }
 
-        // 26.4 dispenser growth emits StructureGrowEvent with fromBonemeal=false
-        // and then a null-player BlockFertilizeEvent. Match the observed target.
-        boolean dispenserGrowth = event.getPlayer() == null && event.getLocation() != null
-                && observedDispenseTarget(event.getLocation().getBlock());
-        if (event.isFromBonemeal() || dispenserGrowth) {
+        if (event.isFromBonemeal()) {
             fertilizationDeduplicator.rememberBonemealedStructure(Bukkit.getCurrentTick(), event.getBlocks());
         }
 
@@ -584,10 +580,20 @@ final class BlockChangeListener implements Listener {
             return;
         }
 
-        Map<BlockPosition, CapturedBlockState> beforeStates = captureBeforeStates(
-                fertilizationDeduplicator.excludeBonemealedStructureBlocks(
-                        Bukkit.getCurrentTick(), event.getBlocks()));
+        long tick = Bukkit.getCurrentTick();
+        List<BlockState> states = fertilizationDeduplicator.excludeBonemealedStructureBlocks(
+                tick, event.getBlocks());
         Player player = event.getPlayer();
+        // Paper captures the result of dispenser growth and emits a null-player
+        // fertilization list after individual growth/spread and structure events.
+        // Keep non-overlapping blocks; earlier captures own the overlapping ones.
+        if (player == null && event.getBlock() != null && observedDispenseTarget(event.getBlock())) {
+            Set<BlockPosition> alreadyCaptured = dispenseEvents.primaryPositions;
+            states = states.stream()
+                    .filter(state -> !alreadyCaptured.contains(positionOf(state.getBlock())))
+                    .toList();
+        }
+        Map<BlockPosition, CapturedBlockState> beforeStates = captureBeforeStates(states);
         if (player == null) {
             logAfterServerAppliesChange(beforeStates, ChangeAction.FERTILIZE, "Fertilization");
         } else {
