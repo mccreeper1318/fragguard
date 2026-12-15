@@ -985,36 +985,46 @@ final class BlockChangeListener implements Listener {
     }
 
     private void flushIceChanges(IceEventBatch batch) {
-        // For each coordinate, only accept an exact observed result. In the rare
-        // case of multiple distinct intended transitions at one coordinate in a
-        // tick, prefer the last matching observation, not speculative history.
-        Map<BlockPosition, Map.Entry<IceTransition, IceObservation>> confirmed = new LinkedHashMap<>();
-        for (Map.Entry<IceTransition, IceObservation> entry : batch.observations.entrySet()) {
-            IceTransition transition = entry.getKey();
-            BlockPosition position = transition.position();
-            if (batch.primaryPositions.contains(position)) {
-                continue;
+        try {
+            // For each coordinate, only accept an exact observed result. In the rare
+            // case of multiple distinct intended transitions at one coordinate in a
+            // tick, prefer the last matching observation, not speculative history.
+            Map<BlockPosition, Map.Entry<IceTransition, IceObservation>> confirmed = new LinkedHashMap<>();
+            for (Map.Entry<IceTransition, IceObservation> entry : batch.observations.entrySet()) {
+                IceTransition transition = entry.getKey();
+                BlockPosition position = transition.position();
+                if (batch.primaryPositions.contains(position)) {
+                    continue;
+                }
+                World world = Bukkit.getWorld(position.worldName());
+                if (world == null || world != entry.getValue().world()
+                        || !world.isChunkLoaded(position.x() >> 4, position.z() >> 4)) {
+                    continue;
+                }
+                Block after = world.getBlockAt(position.x(), position.y(), position.z());
+                if (transition.after().equals(after.getBlockData().getAsString())) {
+                    confirmed.put(position, entry);
+                }
             }
-            World world = Bukkit.getWorld(position.worldName());
-            if (world == null || world != entry.getValue().world()
-                    || !world.isChunkLoaded(position.x() >> 4, position.z() >> 4)) {
-                continue;
+            for (Map.Entry<IceTransition, IceObservation> entry : confirmed.values()) {
+                IceTransition transition = entry.getKey();
+                IceObservation observation = entry.getValue();
+                BlockPosition position = transition.position();
+                // All supported pre-states here are non-block-entity ice blocks.
+                database.insertAsync(new BlockChange(observation.happenedAt(), batch.tick,
+                        observation.actor().uuid(), observation.actor().name(), position.worldName(),
+                        position.x(), position.y(), position.z(), observation.action(),
+                        transition.before(), transition.after(), null,
+                        BlockEntitySnapshot.capture(observation.world().getBlockAt(position.x(), position.y(), position.z()))));
             }
-            Block after = world.getBlockAt(position.x(), position.y(), position.z());
-            if (transition.after().equals(after.getBlockData().getAsString())) {
-                confirmed.put(position, entry);
+        } finally {
+            // Do not keep unloaded World references after a batch completes.
+            // A newer tick may already own iceEvents; leave it intact.
+            batch.observations.clear();
+            batch.primaryPositions.clear();
+            if (iceEvents == batch) {
+                iceEvents = null;
             }
-        }
-        for (Map.Entry<IceTransition, IceObservation> entry : confirmed.values()) {
-            IceTransition transition = entry.getKey();
-            IceObservation observation = entry.getValue();
-            BlockPosition position = transition.position();
-            // All supported pre-states here are non-block-entity ice blocks.
-            database.insertAsync(new BlockChange(observation.happenedAt(), batch.tick,
-                    observation.actor().uuid(), observation.actor().name(), position.worldName(),
-                    position.x(), position.y(), position.z(), observation.action(),
-                    transition.before(), transition.after(), null,
-                    BlockEntitySnapshot.capture(observation.world().getBlockAt(position.x(), position.y(), position.z()))));
         }
     }
 

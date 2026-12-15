@@ -199,6 +199,50 @@ class BlockChangeListenerTest {
     }
 
     @Test
+    void completedIceBatchDoesNotRetainAnUnloadedWorld() throws ReflectiveOperationException {
+        try (DeferredChangeHarness harness = new DeferredChangeHarness()) {
+            Block ice = harness.fragileIce(Material.ICICLE, "minecraft:icicle");
+            harness.listener.onFragileIceDestroy(iceDestroy(ice, iceData("minecraft:air")));
+            harness.bukkit.when(() -> Bukkit.getWorld("world")).thenReturn(null);
+            harness.runNextTick();
+            verify(harness.database, never()).insertAsync(any());
+            java.lang.reflect.Field batch = BlockChangeListener.class.getDeclaredField("iceEvents");
+            batch.setAccessible(true);
+            assertEquals(null, batch.get(harness.listener));
+        }
+    }
+
+    @Test
+    void olderIceBatchFlushDoesNotDiscardNewerTickObservation() throws ReflectiveOperationException {
+        try (DeferredChangeHarness harness = new DeferredChangeHarness()) {
+            Block first = harness.fragileIce(Material.BRITTLE_ICE, "minecraft:brittle_ice[age=3]");
+            BlockData air = iceData("minecraft:air");
+            harness.listener.onFragileIceDestroy(iceDestroy(first, air));
+            when(first.getBlockData()).thenReturn(air);
+
+            harness.bukkit.when(Bukkit::getCurrentTick).thenReturn(501);
+            Block second = harness.block(61, 64, 60, "minecraft:ice_crystal", "minecraft:ice_crystal");
+            when(second.getType()).thenReturn(Material.ICE_CRYSTAL);
+            BlockData beforeSecond = iceData("minecraft:ice_crystal");
+            when(second.getBlockData()).thenReturn(beforeSecond);
+            harness.listener.onFragileIceDestroy(iceDestroy(second, air));
+            when(second.getBlockData()).thenReturn(air);
+
+            java.lang.reflect.Field batch = BlockChangeListener.class.getDeclaredField("iceEvents");
+            batch.setAccessible(true);
+            Object newer = batch.get(harness.listener);
+            assertNotNull(newer);
+            harness.scheduledTasks.removeFirst().run();
+            assertEquals(newer, batch.get(harness.listener));
+            harness.runNextTick();
+            assertEquals(null, batch.get(harness.listener));
+            ArgumentCaptor<BlockChange> changes = ArgumentCaptor.forClass(BlockChange.class);
+            verify(harness.database, times(2)).insertAsync(changes.capture());
+            assertEquals(List.of(500L, 501L), changes.getAllValues().stream().map(BlockChange::serverTick).toList());
+        }
+    }
+
+    @Test
     void unrelatedIceDestroyResultIsNotAttributedToTheIntent() {
         try (DeferredChangeHarness harness = new DeferredChangeHarness()) {
             Block ice = harness.fragileIce(Material.ICICLE, "minecraft:icicle");
