@@ -1,5 +1,6 @@
 package org.pinnaclesmp.fragguard;
 
+import com.destroystokyo.paper.event.block.BlockDestroyEvent;
 import io.papermc.paper.event.block.BlockBreakBlockEvent;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
@@ -81,6 +82,9 @@ final class BlockChangeListener implements Listener {
     private final Map<UUID, PendingPlayerBreak> pendingPlayerBreaks = new LinkedHashMap<>();
     private final FertilizationDeduplicator fertilizationDeduplicator = new FertilizationDeduplicator();
     private final CausalChainTracker causalChains = new CausalChainTracker();
+    // Only the three new fragile ice materials participate in this bounded-by-tick
+    // arbitration. Normal block history continues to use the existing paths.
+    private IceEventBatch iceEvents;
 
     BlockChangeListener(FragGuardPlugin plugin, Database database) {
         this.plugin = plugin;
@@ -159,6 +163,8 @@ final class BlockChangeListener implements Listener {
             captureBefore(pendingBreak.beforeStates, brokenBlock.getRelative(face));
         }
 
+        rememberIcePrimary(pendingBreak.beforeStates, pendingBreak.serverTick);
+
         if (shouldScheduleFlush) {
             PendingPlayerBreak scheduledBreak = pendingBreak;
             Bukkit.getScheduler().runTask(
@@ -182,6 +188,8 @@ final class BlockChangeListener implements Listener {
             if (pendingBreak.beforeStates.containsKey(sourcePosition)
                     || pendingBreak.beforeStates.containsKey(affectedPosition)) {
                 captureBefore(pendingBreak.beforeStates, affectedBlock);
+                rememberIcePrimary(affectedPosition, pendingBreak.beforeStates.get(affectedPosition),
+                        pendingBreak.serverTick);
             }
         }
     }
@@ -437,10 +445,28 @@ final class BlockChangeListener implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     void onBlockFade(BlockFadeEvent event) {
-        if (BlockLoggingSuppression.isSuppressed()) {
+        if (BlockLoggingSuppression.isSuppressed() || event.isCancelled()) {
+            return;
+        }
+        if (isFragileIce(event.getBlock().getType())) {
+            observeIceChange(event.getBlock(), event.getNewState().getBlockData(),
+                    ChangeAction.BLOCK_FADE, new Actor(SYSTEM_UUID, "Block Fade"), 2);
             return;
         }
         logBlockAfterServerAppliesChange(event.getBlock(), ChangeAction.BLOCK_FADE, "Block Fade");
+    }
+
+    // Paper's Level.destroyBlock emits this before removing a block. Restrict the
+    // fallback to Deep Freeze blocks: other destruction paths already have
+    // dedicated handlers, and some normal setBlock operations are not destruction.
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    void onFragileIceDestroy(BlockDestroyEvent event) {
+        if (BlockLoggingSuppression.isSuppressed() || event.isCancelled()
+                || !isFragileIce(event.getBlock().getType())) {
+            return;
+        }
+        observeIceChange(event.getBlock(), event.getNewState(), ChangeAction.BLOCK_FADE,
+                new Actor(SYSTEM_UUID, "Natural Ice Break"), 1);
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -525,11 +551,19 @@ final class BlockChangeListener implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     void onEntityChangeBlock(EntityChangeBlockEvent event) {
-        if (BlockLoggingSuppression.isSuppressed()) {
+        if (BlockLoggingSuppression.isSuppressed() || event.isCancelled()) {
             return;
         }
 
         Actor actor = actorForEntity(event.getEntity(), "Entity Block Change");
+        // CrackingIceBlock fires EntityChangeBlockEvent followed by BlockFadeEvent
+        // for the same crack. Retain the explicit actor only when that exact
+        // transition is subsequently observed; a cancelled fade remains a no-op.
+        if (isFragileIce(event.getBlock().getType())) {
+            observeIceChange(event.getBlock(), event.getBlockData(),
+                    ChangeAction.ENTITY_CHANGE_BLOCK, actor, 3);
+            return;
+        }
         logBlockAfterServerAppliesChange(
                 event.getBlock(),
                 ChangeAction.ENTITY_CHANGE_BLOCK,
@@ -650,12 +684,18 @@ final class BlockChangeListener implements Listener {
         if (!liquidCause && !pistonCause) {
             return;
         }
+        Block broken = event.getBlock();
+        // A generic destroy event can precede this source-specific event. Claim
+        // the coordinate even when its explicit logging category is disabled.
+        if (isFragileIce(broken.getType())) {
+            rememberIcePrimary(positionOf(broken),
+                    new CapturedBlockState(broken.getBlockData().getAsString(), null),
+                    Bukkit.getCurrentTick());
+        }
         if ((liquidCause && !plugin.getConfig().getBoolean("log-liquid-flow", true))
                 || (pistonCause && !plugin.getConfig().getBoolean("log-pistons", true))) {
             return;
         }
-
-        Block broken = event.getBlock();
 
         ChangeAction action = pistonCause ? ChangeAction.PISTON_BREAK : ChangeAction.LIQUID_BREAK;
         String actorName = pistonCause ? "Piston Break" : readableEnum(sourceType.name()) + " Break";
@@ -763,6 +803,7 @@ final class BlockChangeListener implements Listener {
 
         long happenedAt = System.currentTimeMillis();
         long serverTick = Bukkit.getCurrentTick();
+        rememberIcePrimary(beforeStates, serverTick);
         Bukkit.getScheduler().runTask(
                 plugin,
                 () -> writeCapturedChanges(
@@ -861,6 +902,10 @@ final class BlockChangeListener implements Listener {
             return;
         }
 
+        if (isFragileIceData(beforeData)) {
+            rememberIcePrimary(positionOf(block), new CapturedBlockState(beforeData, beforeEntityData),
+                    Bukkit.getCurrentTick());
+        }
         database.insertAsync(new BlockChange(
                 System.currentTimeMillis(),
                 actorUuid,
@@ -875,6 +920,129 @@ final class BlockChangeListener implements Listener {
                 beforeEntityData,
                 afterEntityData
         ).withCausalAttribution(attribution));
+    }
+
+    private static boolean isFragileIce(Material material) {
+        return material == Material.BRITTLE_ICE || material == Material.ICICLE
+                || material == Material.ICE_CRYSTAL;
+    }
+
+    private static boolean isFragileIceData(String data) {
+        int properties = data.indexOf('[');
+        String material = properties < 0 ? data : data.substring(0, properties);
+        return material.equals("minecraft:brittle_ice") || material.equals("minecraft:icicle")
+                || material.equals("minecraft:ice_crystal");
+    }
+
+    private IceEventBatch iceBatch(long tick) {
+        if (iceEvents == null || iceEvents.tick != tick) {
+            iceEvents = new IceEventBatch(tick);
+        }
+        return iceEvents;
+    }
+
+    private void rememberIcePrimary(Map<BlockPosition, CapturedBlockState> states, long tick) {
+        for (Map.Entry<BlockPosition, CapturedBlockState> entry : states.entrySet()) {
+            rememberIcePrimary(entry.getKey(), entry.getValue(), tick);
+        }
+    }
+
+    private void rememberIcePrimary(BlockPosition position, CapturedBlockState state, long tick) {
+        if (state != null && isFragileIceData(state.blockData())) {
+            iceBatch(tick).primaryPositions.add(position);
+        }
+    }
+
+    private void observeIceChange(Block block, BlockData expected, ChangeAction action, Actor actor, int priority) {
+        // A paused event must not be replayed after maintenance is cancelled.
+        // insertAsync also enforces the database admission barrier at flush time.
+        if (database.maintenanceWritesPaused() || expected == null) {
+            return;
+        }
+        String before = block.getBlockData().getAsString();
+        String after = expected.getAsString();
+        if (before.equals(after)) {
+            return;
+        }
+        IceEventBatch batch = iceBatch(Bukkit.getCurrentTick());
+        BlockPosition position = positionOf(block);
+        IceTransition transition = new IceTransition(position, before, after);
+        IceObservation candidate = new IceObservation(block.getWorld(), System.currentTimeMillis(),
+                action, actor, priority);
+        IceObservation previous = batch.observations.get(transition);
+        if (previous == null || priority > previous.priority()) {
+            batch.observations.put(transition, candidate);
+        } else if (priority == previous.priority() && !actor.equals(previous.actor())) {
+            // Two conflicting equally specific causes are not reliable ownership.
+            batch.observations.put(transition, new IceObservation(previous.world(),
+                    previous.happenedAt(), ChangeAction.BLOCK_FADE,
+                    new Actor(SYSTEM_UUID, "Ambiguous Ice Change"), priority));
+        }
+        if (!batch.scheduled) {
+            batch.scheduled = true;
+            Bukkit.getScheduler().runTask(plugin, () -> flushIceChanges(batch));
+        }
+    }
+
+    private void flushIceChanges(IceEventBatch batch) {
+        try {
+            // For each coordinate, only accept an exact observed result. In the rare
+            // case of multiple distinct intended transitions at one coordinate in a
+            // tick, prefer the last matching observation, not speculative history.
+            Map<BlockPosition, Map.Entry<IceTransition, IceObservation>> confirmed = new LinkedHashMap<>();
+            for (Map.Entry<IceTransition, IceObservation> entry : batch.observations.entrySet()) {
+                IceTransition transition = entry.getKey();
+                BlockPosition position = transition.position();
+                if (batch.primaryPositions.contains(position)) {
+                    continue;
+                }
+                World world = Bukkit.getWorld(position.worldName());
+                if (world == null || world != entry.getValue().world()
+                        || !world.isChunkLoaded(position.x() >> 4, position.z() >> 4)) {
+                    continue;
+                }
+                Block after = world.getBlockAt(position.x(), position.y(), position.z());
+                if (transition.after().equals(after.getBlockData().getAsString())) {
+                    confirmed.put(position, entry);
+                }
+            }
+            for (Map.Entry<IceTransition, IceObservation> entry : confirmed.values()) {
+                IceTransition transition = entry.getKey();
+                IceObservation observation = entry.getValue();
+                BlockPosition position = transition.position();
+                // All supported pre-states here are non-block-entity ice blocks.
+                database.insertAsync(new BlockChange(observation.happenedAt(), batch.tick,
+                        observation.actor().uuid(), observation.actor().name(), position.worldName(),
+                        position.x(), position.y(), position.z(), observation.action(),
+                        transition.before(), transition.after(), null,
+                        BlockEntitySnapshot.capture(observation.world().getBlockAt(position.x(), position.y(), position.z()))));
+            }
+        } finally {
+            // Do not keep unloaded World references after a batch completes.
+            // A newer tick may already own iceEvents; leave it intact.
+            batch.observations.clear();
+            batch.primaryPositions.clear();
+            if (iceEvents == batch) {
+                iceEvents = null;
+            }
+        }
+    }
+
+    private static final class IceEventBatch {
+        private final long tick;
+        private final Set<BlockPosition> primaryPositions = new HashSet<>();
+        private final Map<IceTransition, IceObservation> observations = new LinkedHashMap<>();
+        private boolean scheduled;
+
+        private IceEventBatch(long tick) {
+            this.tick = tick;
+        }
+    }
+
+    private record IceTransition(BlockPosition position, String before, String after) {
+    }
+
+    private record IceObservation(World world, long happenedAt, ChangeAction action, Actor actor, int priority) {
     }
 
     private void captureLiquidBefore(Map<BlockPosition, CapturedBlockState> beforeStates, Block block) {
