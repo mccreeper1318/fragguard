@@ -28,6 +28,7 @@ import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockRedstoneEvent;
 import org.bukkit.event.block.BlockBurnEvent;
 import org.bukkit.event.block.BlockDispenseEvent;
+import org.bukkit.event.block.BlockDispenseArmorEvent;
 import org.bukkit.event.block.BlockExplodeEvent;
 import org.bukkit.event.block.BlockFadeEvent;
 import org.bukkit.event.block.BlockFertilizeEvent;
@@ -55,6 +56,7 @@ import org.bukkit.event.player.PlayerTakeLecternBookEvent;
 import org.bukkit.event.world.StructureGrowEvent;
 import org.bukkit.event.world.WorldUnloadEvent;
 import org.bukkit.inventory.InventoryHolder;
+import org.bukkit.util.Vector;
 
 import java.util.Arrays;
 import java.util.HashSet;
@@ -85,6 +87,8 @@ final class BlockChangeListener implements Listener {
     // Only the three new fragile ice materials participate in this bounded-by-tick
     // arbitration. Normal block history continues to use the existing paths.
     private IceEventBatch iceEvents;
+    private static final int MAX_DISPENSE_TRACKED_POSITIONS = 65_536;
+    private DispenseBatch dispenseEvents;
 
     BlockChangeListener(FragGuardPlugin plugin, Database database) {
         this.plugin = plugin;
@@ -164,6 +168,7 @@ final class BlockChangeListener implements Listener {
         }
 
         rememberIcePrimary(pendingBreak.beforeStates, pendingBreak.serverTick);
+        rememberDispensePrimary(pendingBreak.beforeStates.keySet(), pendingBreak.serverTick);
 
         if (shouldScheduleFlush) {
             PendingPlayerBreak scheduledBreak = pendingBreak;
@@ -190,6 +195,7 @@ final class BlockChangeListener implements Listener {
                 captureBefore(pendingBreak.beforeStates, affectedBlock);
                 rememberIcePrimary(affectedPosition, pendingBreak.beforeStates.get(affectedPosition),
                         pendingBreak.serverTick);
+                rememberDispensePrimary(Set.of(affectedPosition), pendingBreak.serverTick);
             }
         }
     }
@@ -308,36 +314,77 @@ final class BlockChangeListener implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     void onBlockDispense(BlockDispenseEvent event) {
-        if (BlockLoggingSuppression.isSuppressed()) {
-            return;
-        }
-        if (!plugin.getConfig().getBoolean("log-liquid-flow", true)) {
-            return;
-        }
-
-        Material itemType = event.getItem().getType();
-        boolean removingLiquid = itemType == Material.BUCKET;
-        if (!removingLiquid && !isPlaceableBucket(itemType)) {
+        if (BlockLoggingSuppression.isSuppressed() || event.isCancelled()
+                || database.maintenanceWritesPaused() || event instanceof BlockDispenseArmorEvent) {
             return;
         }
 
         Block dispenser = event.getBlock();
-        if (!(dispenser.getBlockData() instanceof Directional directional)) {
+        if (dispenser.getType() != Material.DISPENSER
+                || !(dispenser.getBlockData() instanceof Directional directional)) {
             return;
         }
 
-        ChangeAction action = removingLiquid
-                ? ChangeAction.DISPENSER_LIQUID_REMOVE
-                : ChangeAction.DISPENSER_LIQUID_PLACE;
-        String actorName = removingLiquid
-                ? "Dispenser Bucket Removal"
-                : "Dispenser: " + readableEnum(itemType.name());
-        logBlockAfterServerAppliesChange(
-                dispenser.getRelative(directional.getFacing()),
-                action,
-                SYSTEM_UUID,
-                actorName
-        );
+        // Paper 26.4 passes a target BlockPos in the vector for block-mutating
+        // dispense behaviors, but a velocity or entity position for other ones.
+        // Never treat that vector as an arbitrary world coordinate.
+        BlockFace facing = directional.getFacing();
+        World world = dispenser.getWorld();
+        int x = dispenser.getX() + facing.getModX();
+        int y = dispenser.getY() + facing.getModY();
+        int z = dispenser.getZ() + facing.getModZ();
+        Vector vector = event.getVelocity();
+        if (vector == null || vector.getX() != x || vector.getY() != y || vector.getZ() != z
+                || y < world.getMinHeight() || y >= world.getMaxHeight()
+                || !world.isChunkLoaded(x >> 4, z >> 4)) {
+            return;
+        }
+
+        Block target = world.getBlockAt(x, y, z);
+        // TNT priming is owned by the existing TNTPrimeEvent, including when
+        // explosion logging is disabled. Never infer it from a dispense.
+        if (target.getType() == Material.TNT) {
+            return;
+        }
+
+        Material item = event.getItem().getType();
+        if ((item == Material.BUCKET || isPlaceableBucket(item))
+                && !plugin.getConfig().getBoolean("log-liquid-flow", true)) {
+            return;
+        }
+        if ((item == Material.FLINT_AND_STEEL || item == Material.FIRE_CHARGE)
+                && !plugin.getConfig().getBoolean("log-fire-spread", true)) {
+            return;
+        }
+
+        DispenseBatch batch = dispenseBatch(Bukkit.getCurrentTick());
+        BlockPosition position = positionOf(target);
+        if (batch.overflow || batch.primaryPositions.contains(position)) {
+            return;
+        }
+        if (!batch.observations.containsKey(position)
+                && batch.observations.size() >= MAX_DISPENSE_TRACKED_POSITIONS) {
+            batch.overflow = true;
+            batch.observations.clear();
+            return;
+        }
+
+        DispenseObservation old = batch.observations.get(position);
+        if (old == null) {
+            batch.observations.put(position, new DispenseObservation(world,
+                    new CapturedBlockState(target.getBlockData().getAsString(),
+                            BlockEntitySnapshot.capture(target)),
+                    item, System.currentTimeMillis()));
+        } else if (old.item() != item) {
+            // Redispensing or multiple different items in the same tick: keep
+            // the original state, but don't claim one particular item did it.
+            batch.observations.put(position, new DispenseObservation(old.world(), old.before(),
+                    null, old.happenedAt()));
+        }
+        if (!batch.scheduled) {
+            batch.scheduled = true;
+            Bukkit.getScheduler().runTask(plugin, () -> flushDispenseChanges(batch));
+        }
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -508,7 +555,11 @@ final class BlockChangeListener implements Listener {
             return;
         }
 
-        if (event.isFromBonemeal()) {
+        // 26.4 dispenser growth emits StructureGrowEvent with fromBonemeal=false
+        // and then a null-player BlockFertilizeEvent. Match the observed target.
+        boolean dispenserGrowth = event.getPlayer() == null && event.getLocation() != null
+                && observedDispenseTarget(event.getLocation().getBlock());
+        if (event.isFromBonemeal() || dispenserGrowth) {
             fertilizationDeduplicator.rememberBonemealedStructure(Bukkit.getCurrentTick(), event.getBlocks());
         }
 
@@ -685,6 +736,8 @@ final class BlockChangeListener implements Listener {
             return;
         }
         Block broken = event.getBlock();
+        // Honor the dedicated category even when its logging is disabled.
+        rememberDispensePrimary(Set.of(positionOf(broken)), Bukkit.getCurrentTick());
         // A generic destroy event can precede this source-specific event. Claim
         // the coordinate even when its explicit logging category is disabled.
         if (isFragileIce(broken.getType())) {
@@ -804,6 +857,7 @@ final class BlockChangeListener implements Listener {
         long happenedAt = System.currentTimeMillis();
         long serverTick = Bukkit.getCurrentTick();
         rememberIcePrimary(beforeStates, serverTick);
+        rememberDispensePrimary(beforeStates.keySet(), serverTick);
         Bukkit.getScheduler().runTask(
                 plugin,
                 () -> writeCapturedChanges(
@@ -902,6 +956,7 @@ final class BlockChangeListener implements Listener {
             return;
         }
 
+        claimPendingDispense(positionOf(block), Bukkit.getCurrentTick());
         if (isFragileIceData(beforeData)) {
             rememberIcePrimary(positionOf(block), new CapturedBlockState(beforeData, beforeEntityData),
                     Bukkit.getCurrentTick());
@@ -920,6 +975,147 @@ final class BlockChangeListener implements Listener {
                 beforeEntityData,
                 afterEntityData
         ).withCausalAttribution(attribution));
+    }
+
+    private DispenseBatch dispenseBatch(long tick) {
+        if (dispenseEvents == null || dispenseEvents.tick != tick) {
+            dispenseEvents = new DispenseBatch(tick);
+        }
+        return dispenseEvents;
+    }
+
+    private void rememberDispensePrimary(Iterable<BlockPosition> positions, long tick) {
+        DispenseBatch batch = dispenseBatch(tick);
+        if (batch.overflow) {
+            return;
+        }
+        for (BlockPosition position : positions) {
+            if (batch.primaryPositions.size() >= MAX_DISPENSE_TRACKED_POSITIONS
+                    && !batch.primaryPositions.contains(position)) {
+                // Fail closed on unusually large event bursts, rather than
+                // losing overlap evidence and inventing dispenser ownership.
+                batch.overflow = true;
+                batch.primaryPositions.clear();
+                batch.observations.clear();
+                return;
+            }
+            batch.primaryPositions.add(position);
+        }
+    }
+
+    private void claimPendingDispense(BlockPosition position, long tick) {
+        // Immediate player edits occurring before a dispense are distinct.
+        // Immediate edits occurring after its observation invalidate fallback.
+        if (dispenseEvents != null && dispenseEvents.tick == tick
+                && dispenseEvents.observations.containsKey(position)) {
+            rememberDispensePrimary(Set.of(position), tick);
+        }
+    }
+
+    private boolean observedDispenseTarget(Block block) {
+        return dispenseEvents != null && dispenseEvents.tick == Bukkit.getCurrentTick()
+                && !dispenseEvents.overflow && dispenseEvents.observations.containsKey(positionOf(block));
+    }
+
+    private void flushDispenseChanges(DispenseBatch batch) {
+        try {
+            if (batch.overflow || database.maintenanceWritesPaused()) {
+                return;
+            }
+            for (Map.Entry<BlockPosition, DispenseObservation> entry : batch.observations.entrySet()) {
+                BlockPosition position = entry.getKey();
+                DispenseObservation observation = entry.getValue();
+                if (batch.primaryPositions.contains(position)) {
+                    continue;
+                }
+                World world = Bukkit.getWorld(position.worldName());
+                if (world == null || world != observation.world()
+                        || !world.isChunkLoaded(position.x() >> 4, position.z() >> 4)) {
+                    continue;
+                }
+                Block block = world.getBlockAt(position.x(), position.y(), position.z());
+                CapturedBlockState before = observation.before();
+                String after = block.getBlockData().getAsString();
+                // Inventory-only transfers, unsuccessful attempts, and visual
+                // effects are not world block changes.
+                if (before.blockData().equals(after)) {
+                    continue;
+                }
+                boolean bucket = observation.item() != null && (observation.item() == Material.BUCKET
+                        || isPlaceableBucket(observation.item()));
+                boolean fluid = fluidStateChanged(before.blockData(), after);
+                if ((bucket || fluid) && !plugin.getConfig().getBoolean("log-liquid-flow", true)) {
+                    continue;
+                }
+                if ((fireStateChanged(before.blockData(), after)
+                        || observation.item() == Material.FLINT_AND_STEEL
+                        || observation.item() == Material.FIRE_CHARGE)
+                        && !plugin.getConfig().getBoolean("log-fire-spread", true)) {
+                    continue;
+                }
+                ChangeAction action = ChangeAction.DISPENSER_BLOCK_CHANGE;
+                String actorName = "Dispenser";
+                if (bucket && fluid) {
+                    boolean removing = observation.item() == Material.BUCKET;
+                    action = removing ? ChangeAction.DISPENSER_LIQUID_REMOVE : ChangeAction.DISPENSER_LIQUID_PLACE;
+                    actorName = removing ? "Dispenser Bucket Removal"
+                            : "Dispenser: " + readableEnum(observation.item().name());
+                }
+                // BlockDispenseEvent identifies a machine, not its owner.
+                database.insertAsync(new BlockChange(observation.happenedAt(), batch.tick,
+                        SYSTEM_UUID, actorName, position.worldName(), position.x(), position.y(),
+                        position.z(), action, before.blockData(), after, before.entityData(),
+                        BlockEntitySnapshot.capture(block)));
+            }
+        } finally {
+            batch.observations.clear();
+            batch.primaryPositions.clear();
+            if (dispenseEvents == batch) {
+                dispenseEvents = null;
+            }
+        }
+    }
+
+    private static String dataMaterial(String data) {
+        int bracket = data.indexOf('[');
+        return bracket < 0 ? data : data.substring(0, bracket);
+    }
+
+    private static boolean fluidStateChanged(String before, String after) {
+        return fluidData(before) || fluidData(after)
+                || before.contains("waterlogged=true") != after.contains("waterlogged=true");
+    }
+
+    private static boolean fluidData(String data) {
+        return switch (dataMaterial(data)) {
+            case "minecraft:water", "minecraft:lava", "minecraft:powder_snow" -> true;
+            default -> false;
+        };
+    }
+
+    private static boolean fireStateChanged(String before, String after) {
+        String beforeMaterial = dataMaterial(before);
+        String afterMaterial = dataMaterial(after);
+        return beforeMaterial.equals("minecraft:fire") || beforeMaterial.equals("minecraft:soul_fire")
+                || afterMaterial.equals("minecraft:fire") || afterMaterial.equals("minecraft:soul_fire")
+                || ((beforeMaterial.endsWith("campfire") || beforeMaterial.endsWith("candle")
+                || beforeMaterial.endsWith("candle_cake"))
+                && before.contains("lit=true") != after.contains("lit=true"));
+    }
+
+    private static final class DispenseBatch {
+        private final long tick;
+        private final Set<BlockPosition> primaryPositions = new HashSet<>();
+        private final Map<BlockPosition, DispenseObservation> observations = new LinkedHashMap<>();
+        private boolean scheduled;
+        private boolean overflow;
+
+        private DispenseBatch(long tick) {
+            this.tick = tick;
+        }
+    }
+
+    private record DispenseObservation(World world, CapturedBlockState before, Material item, long happenedAt) {
     }
 
     private static boolean isFragileIce(Material material) {
@@ -966,6 +1162,7 @@ final class BlockChangeListener implements Listener {
         }
         IceEventBatch batch = iceBatch(Bukkit.getCurrentTick());
         BlockPosition position = positionOf(block);
+        rememberDispensePrimary(Set.of(position), batch.tick);
         IceTransition transition = new IceTransition(position, before, after);
         IceObservation candidate = new IceObservation(block.getWorld(), System.currentTimeMillis(),
                 action, actor, priority);

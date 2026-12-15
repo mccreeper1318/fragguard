@@ -6,6 +6,7 @@
 - Deduplicated brittle ice cracking events and added targeted natural ice destruction logging (#222).
 
 ### Changed
+- Expanded dispenser block-change logging for Paper 26.4 and deduplicated dispenser-driven growth (#223).
 - Updated Paper API to 26.4 build 67-alpha and plugin version metadata (#221).
 - Guarded stable release builds against experimental Paper API dependencies (#221).
 - Updated Mockito to 5.25.0 and Gradle wrapper to 9.9.3 (#219).
