@@ -168,7 +168,7 @@ final class BlockChangeListener implements Listener {
         }
 
         rememberIcePrimary(pendingBreak.beforeStates, pendingBreak.serverTick);
-        rememberDispensePrimary(pendingBreak.beforeStates.keySet(), pendingBreak.serverTick);
+        rememberDispensePrimary(pendingBreak.beforeStates, pendingBreak.serverTick);
 
         if (shouldScheduleFlush) {
             PendingPlayerBreak scheduledBreak = pendingBreak;
@@ -195,7 +195,7 @@ final class BlockChangeListener implements Listener {
                 captureBefore(pendingBreak.beforeStates, affectedBlock);
                 rememberIcePrimary(affectedPosition, pendingBreak.beforeStates.get(affectedPosition),
                         pendingBreak.serverTick);
-                rememberDispensePrimary(Set.of(affectedPosition), pendingBreak.serverTick);
+                claimDispensePrimary(affectedPosition, pendingBreak.beforeStates.get(affectedPosition), pendingBreak.serverTick);
             }
         }
     }
@@ -743,7 +743,14 @@ final class BlockChangeListener implements Listener {
         }
         Block broken = event.getBlock();
         // Honor the dedicated category even when its logging is disabled.
-        rememberDispensePrimary(Set.of(positionOf(broken)), Bukkit.getCurrentTick());
+        BlockPosition brokenPosition = positionOf(broken);
+        long tick = Bukkit.getCurrentTick();
+        if (observedDispenseTarget(broken)) {
+            claimDispensePrimary(brokenPosition, new CapturedBlockState(broken.getBlockData().getAsString(),
+                    BlockEntitySnapshot.capture(broken)), tick);
+        } else {
+            rememberDispensePrimary(Set.of(brokenPosition), tick);
+        }
         // A generic destroy event can precede this source-specific event. Claim
         // the coordinate even when its explicit logging category is disabled.
         if (isFragileIce(broken.getType())) {
@@ -863,7 +870,7 @@ final class BlockChangeListener implements Listener {
         long happenedAt = System.currentTimeMillis();
         long serverTick = Bukkit.getCurrentTick();
         rememberIcePrimary(beforeStates, serverTick);
-        rememberDispensePrimary(beforeStates.keySet(), serverTick);
+        rememberDispensePrimary(beforeStates, serverTick);
         Bukkit.getScheduler().runTask(
                 plugin,
                 () -> writeCapturedChanges(
@@ -962,7 +969,7 @@ final class BlockChangeListener implements Listener {
             return;
         }
 
-        claimPendingDispense(positionOf(block), Bukkit.getCurrentTick());
+        claimPendingDispense(positionOf(block), new CapturedBlockState(beforeData, beforeEntityData), Bukkit.getCurrentTick());
         if (isFragileIceData(beforeData)) {
             rememberIcePrimary(positionOf(block), new CapturedBlockState(beforeData, beforeEntityData),
                     Bukkit.getCurrentTick());
@@ -1009,12 +1016,34 @@ final class BlockChangeListener implements Listener {
         }
     }
 
-    private void claimPendingDispense(BlockPosition position, long tick) {
-        // Immediate player edits occurring before a dispense are distinct.
-        // Immediate edits occurring after its observation invalidate fallback.
+    private void rememberDispensePrimary(Map<BlockPosition, CapturedBlockState> states, long tick) {
+        for (Map.Entry<BlockPosition, CapturedBlockState> entry : states.entrySet()) {
+            claimDispensePrimary(entry.getKey(), entry.getValue(), tick);
+        }
+    }
+
+    private void claimDispensePrimary(BlockPosition position, CapturedBlockState actualBefore, long tick) {
+        DispenseBatch batch = dispenseBatch(tick);
+        if (!batch.overflow && !batch.primaryPositions.contains(position)) {
+            DispenseObservation observation = batch.observations.get(position);
+            if (observation != null && actualBefore != null
+                    && Bukkit.getWorld(position.worldName()) == observation.world()) {
+                // A subsequent specific event can see a distinct intermediate
+                // state (e.g. air -> dispensed lava -> obsidian). Save the
+                // observed first transition before claiming the coordinate.
+                // If the pre-states match, there is nothing extra to record.
+                recordDispenseChange(batch, position, observation, actualBefore);
+            }
+        }
+        rememberDispensePrimary(Set.of(position), tick);
+    }
+
+    private void claimPendingDispense(BlockPosition position, CapturedBlockState actualBefore, long tick) {
+        // Immediate edits before a dispense are distinct; edits after an
+        // observation retain any already observed intermediate transition.
         if (dispenseEvents != null && dispenseEvents.tick == tick
                 && dispenseEvents.observations.containsKey(position)) {
-            rememberDispensePrimary(Set.of(position), tick);
+            claimDispensePrimary(position, actualBefore, tick);
         }
     }
 
@@ -1040,38 +1069,11 @@ final class BlockChangeListener implements Listener {
                     continue;
                 }
                 Block block = world.getBlockAt(position.x(), position.y(), position.z());
-                CapturedBlockState before = observation.before();
                 String after = block.getBlockData().getAsString();
-                // Inventory-only transfers, unsuccessful attempts, and visual
-                // effects are not world block changes.
-                if (before.blockData().equals(after)) {
-                    continue;
+                if (!observation.before().blockData().equals(after)) {
+                    recordDispenseChange(batch, position, observation,
+                            new CapturedBlockState(after, BlockEntitySnapshot.capture(block)));
                 }
-                boolean bucket = observation.item() != null && (observation.item() == Material.BUCKET
-                        || isPlaceableBucket(observation.item()));
-                boolean fluid = fluidStateChanged(before.blockData(), after);
-                if ((bucket || fluid) && !plugin.getConfig().getBoolean("log-liquid-flow", true)) {
-                    continue;
-                }
-                if ((fireStateChanged(before.blockData(), after)
-                        || observation.item() == Material.FLINT_AND_STEEL
-                        || observation.item() == Material.FIRE_CHARGE)
-                        && !plugin.getConfig().getBoolean("log-fire-spread", true)) {
-                    continue;
-                }
-                ChangeAction action = ChangeAction.DISPENSER_BLOCK_CHANGE;
-                String actorName = "Dispenser";
-                if (bucket && fluid) {
-                    boolean removing = observation.item() == Material.BUCKET;
-                    action = removing ? ChangeAction.DISPENSER_LIQUID_REMOVE : ChangeAction.DISPENSER_LIQUID_PLACE;
-                    actorName = removing ? "Dispenser Bucket Removal"
-                            : "Dispenser: " + readableEnum(observation.item().name());
-                }
-                // BlockDispenseEvent identifies a machine, not its owner.
-                database.insertAsync(new BlockChange(observation.happenedAt(), batch.tick,
-                        SYSTEM_UUID, actorName, position.worldName(), position.x(), position.y(),
-                        position.z(), action, before.blockData(), after, before.entityData(),
-                        BlockEntitySnapshot.capture(block)));
             }
         } finally {
             batch.observations.clear();
@@ -1080,6 +1082,41 @@ final class BlockChangeListener implements Listener {
                 dispenseEvents = null;
             }
         }
+    }
+
+    private void recordDispenseChange(DispenseBatch batch, BlockPosition position,
+                                      DispenseObservation observation, CapturedBlockState result) {
+        CapturedBlockState before = observation.before();
+        String after = result.blockData();
+        // Inventory-only transfers, unsuccessful attempts, and visual effects
+        // are not world block changes. The admission gate also checks writes.
+        if (database.maintenanceWritesPaused() || before.blockData().equals(after)) {
+            return;
+        }
+        boolean bucket = observation.item() != null && (observation.item() == Material.BUCKET
+                || isPlaceableBucket(observation.item()));
+        boolean fluid = fluidStateChanged(before.blockData(), after);
+        if ((bucket || fluid) && !plugin.getConfig().getBoolean("log-liquid-flow", true)) {
+            return;
+        }
+        if ((fireStateChanged(before.blockData(), after)
+                || observation.item() == Material.FLINT_AND_STEEL
+                || observation.item() == Material.FIRE_CHARGE)
+                && !plugin.getConfig().getBoolean("log-fire-spread", true)) {
+            return;
+        }
+        ChangeAction action = ChangeAction.DISPENSER_BLOCK_CHANGE;
+        String actorName = "Dispenser";
+        if (bucket && fluid) {
+            boolean removing = observation.item() == Material.BUCKET;
+            action = removing ? ChangeAction.DISPENSER_LIQUID_REMOVE : ChangeAction.DISPENSER_LIQUID_PLACE;
+            actorName = removing ? "Dispenser Bucket Removal"
+                    : "Dispenser: " + readableEnum(observation.item().name());
+        }
+        // BlockDispenseEvent identifies a machine, not its owner.
+        database.insertAsync(new BlockChange(observation.happenedAt(), batch.tick,
+                SYSTEM_UUID, actorName, position.worldName(), position.x(), position.y(),
+                position.z(), action, before.blockData(), after, before.entityData(), result.entityData()));
     }
 
     private static String dataMaterial(String data) {
@@ -1168,7 +1205,7 @@ final class BlockChangeListener implements Listener {
         }
         IceEventBatch batch = iceBatch(Bukkit.getCurrentTick());
         BlockPosition position = positionOf(block);
-        rememberDispensePrimary(Set.of(position), batch.tick);
+        claimDispensePrimary(position, new CapturedBlockState(before, null), batch.tick);
         IceTransition transition = new IceTransition(position, before, after);
         IceObservation candidate = new IceObservation(block.getWorld(), System.currentTimeMillis(),
                 action, actor, priority);

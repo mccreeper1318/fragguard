@@ -1009,6 +1009,32 @@ class BlockChangeListenerTest {
     }
 
     @Test
+    void dispenserLavaMixingPreservesOriginalAirAndDistinctFormTransition() {
+        try (DeferredChangeHarness harness = new DeferredChangeHarness()) {
+            Block target = harness.dispenseTarget("minecraft:air");
+            harness.listener.onBlockDispense(harness.dispense(target, Material.LAVA_BUCKET));
+
+            // Paper places the liquid before firing the adjacent-water
+            // BlockFormEvent. Both real transitions are needed for rollback.
+            setData(target, "minecraft:lava[level=0]");
+            BlockFormEvent form = mock(BlockFormEvent.class);
+            when(form.getBlock()).thenReturn(target);
+            harness.listener.onBlockForm(form);
+            setData(target, "minecraft:obsidian");
+            harness.runAllTasks();
+
+            ArgumentCaptor<BlockChange> changes = ArgumentCaptor.forClass(BlockChange.class);
+            verify(harness.database, times(2)).insertAsync(changes.capture());
+            assertEquals(List.of("minecraft:air", "minecraft:lava[level=0]"),
+                    changes.getAllValues().stream().map(BlockChange::beforeData).toList());
+            assertEquals(List.of("minecraft:lava[level=0]", "minecraft:obsidian"),
+                    changes.getAllValues().stream().map(BlockChange::afterData).toList());
+            assertEquals(List.of(ChangeAction.DISPENSER_LIQUID_PLACE, ChangeAction.BLOCK_FORM),
+                    changes.getAllValues().stream().map(BlockChange::action).toList());
+        }
+    }
+
+    @Test
     void dispenserGrowthPairDoesNotDuplicateRootOrOtherStructureBlocks() {
         try (DeferredChangeHarness harness = new DeferredChangeHarness()) {
             Block root = harness.dispenseTarget("minecraft:oak_sapling[stage=1]");
