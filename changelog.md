@@ -3,6 +3,8 @@
 ## 26.4-1.2.3
 
 ### Changed
+- Updated Paper API to 26.4 build 67-alpha and plugin version metadata (#221).
+- Guarded stable release builds against experimental Paper API dependencies (#221).
 - Updated Mockito to 5.25.0 and Gradle wrapper to 9.9.3 (#219).
 - Updated Gradle setup action to 6.5.0 (#229).
 - Updated SQLite JDBC compile/test dependency to 3.55.0.0 (#230).

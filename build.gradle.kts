@@ -6,7 +6,7 @@ plugins {
 }
 
 group = "org.pinnaclesmp"
-version = "26.3-1.2.2"
+version = "26.4-1.2.3"
 
 // Capture the version during configuration; resource copying must not access Task.project.
 val pluginVersion = version.toString()
@@ -17,13 +17,13 @@ java {
 }
 
 dependencies {
-    compileOnly("io.papermc.paper:paper-api:26.3.build.241-stable")
+    compileOnly("io.papermc.paper:paper-api:26.4.build.67-alpha")
     // Paper provides SQLite JDBC at server runtime; do not shade a conflicting
     // copy into FragGuard. Compile/test with a pinned version for local CI.
     compileOnly("org.xerial:sqlite-jdbc:3.55.0.0")
     implementation("org.slf4j:slf4j-nop:2.0.20")
 
-    testImplementation("io.papermc.paper:paper-api:26.3.build.241-stable")
+    testImplementation("io.papermc.paper:paper-api:26.4.build.67-alpha")
     testImplementation("org.xerial:sqlite-jdbc:3.55.0.0")
     testImplementation("org.junit.jupiter:junit-jupiter:6.1.3")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher:6.1.3")

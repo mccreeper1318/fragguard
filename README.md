@@ -27,7 +27,7 @@ See the [full changelog](changelog.md) for earlier updates and complete release 
 
 ## Requirements & installation
 
-- **Paper 26.3** and **Java 25**. FragGuard targets the Paper 26.3 API.
+- **Paper 26.4** and **Java 25** for the in-development 26.4-1.2.3 build (currently Paper API build 67-alpha). Use the published 26.3-1.2.2 release for Paper 26.3. Stable 26.4 release follows upstream stabilization and compatibility validation.
 - Download the compatible plugin JAR from [GitHub Releases](https://github.com/mccreeper1318/fragguard/releases), place it in your server's `plugins/` folder, and **restart Paper**.
 - Use `/fg` as an OP to open the main menu. No separate database setup is needed.
 
@@ -121,7 +121,7 @@ Requires **Java 25** and the included Gradle wrapper:
 ./gradlew build
 ~~~
 
-The plugin JAR is generated at `build/libs/FragGuard-26.3-1.2.2.jar`. Use the versioned file appropriate to the checked-out branch/tag.
+The plugin JAR is generated at `build/libs/FragGuard-26.4-1.2.3.jar`. Use the versioned file appropriate to the checked-out branch/tag.
 
 ---
 
