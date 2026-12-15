@@ -1,5 +1,6 @@
 package org.pinnaclesmp.fragguard;
 
+import com.destroystokyo.paper.event.block.BlockDestroyEvent;
 import io.papermc.paper.block.TileStateInventoryHolder;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
@@ -74,6 +75,225 @@ import static org.mockito.Mockito.when;
 
 class BlockChangeListenerTest {
     private static final UUID PLAYER_UUID = UUID.fromString("f7afdf9f-a9f7-4e30-88bc-614cf037d006");
+
+    @Test
+    void brittleIceEntityAndFadePairRecordsOneActualTransitionWithPlayer() {
+        try (DeferredChangeHarness harness = new DeferredChangeHarness()) {
+            String before = "minecraft:brittle_ice[age=0]";
+            String after = "minecraft:brittle_ice[age=1]";
+            Block ice = harness.fragileIce(Material.BRITTLE_ICE, before);
+            BlockData target = iceData(after);
+            EntityChangeBlockEvent entity = mock(EntityChangeBlockEvent.class);
+            when(entity.getBlock()).thenReturn(ice);
+            when(entity.getBlockData()).thenReturn(target);
+            when(entity.getEntity()).thenReturn(harness.player);
+            BlockFadeEvent fade = iceFade(ice, target);
+
+            harness.listener.onEntityChangeBlock(entity);
+            harness.listener.onBlockFade(fade);
+            when(ice.getBlockData()).thenReturn(target);
+            harness.runNextTick();
+
+            BlockChange change = harness.captureSingleChange();
+            assertEquals(ChangeAction.ENTITY_CHANGE_BLOCK, change.action());
+            assertEquals(PLAYER_UUID.toString(), change.actorUuid());
+            assertEquals(before, change.beforeData());
+            assertEquals(after, change.afterData());
+            assertEquals(500, change.serverTick());
+        }
+    }
+
+    @Test
+    void brittleIceCancelledFadeDoesNotRecordUnappliedEntityIntent() {
+        try (DeferredChangeHarness harness = new DeferredChangeHarness()) {
+            Block ice = harness.fragileIce(Material.BRITTLE_ICE, "minecraft:brittle_ice[age=0]");
+            BlockData target = iceData("minecraft:brittle_ice[age=1]");
+            EntityChangeBlockEvent entity = mock(EntityChangeBlockEvent.class);
+            when(entity.getBlock()).thenReturn(ice);
+            when(entity.getBlockData()).thenReturn(target);
+            when(entity.getEntity()).thenReturn(harness.player);
+            BlockFadeEvent fade = iceFade(ice, target);
+            when(fade.isCancelled()).thenReturn(true);
+
+            harness.listener.onEntityChangeBlock(entity);
+            harness.listener.onBlockFade(fade);
+            harness.runNextTick();
+            verify(harness.database, never()).insertAsync(any());
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("fragileIceMaterials")
+    void naturalIceDestructionLogsActualRemovalOnce(Material material, String before) {
+        try (DeferredChangeHarness harness = new DeferredChangeHarness()) {
+            Block ice = harness.fragileIce(material, before);
+            BlockData target = iceData("minecraft:air");
+            BlockDestroyEvent destroy = iceDestroy(ice, target);
+
+            harness.listener.onFragileIceDestroy(destroy);
+            harness.listener.onFragileIceDestroy(destroy);
+            when(ice.getBlockData()).thenReturn(target);
+            harness.runNextTick();
+
+            BlockChange change = harness.captureSingleChange();
+            assertEquals(ChangeAction.BLOCK_FADE, change.action());
+            assertEquals("SYSTEM", change.actorUuid());
+            assertEquals(before, change.beforeData());
+            assertEquals("minecraft:air", change.afterData());
+        }
+    }
+
+    private static Stream<Arguments> fragileIceMaterials() {
+        return Stream.of(
+                Arguments.of(Material.BRITTLE_ICE, "minecraft:brittle_ice[age=3]"),
+                Arguments.of(Material.ICICLE, "minecraft:icicle[waterlogged=false]"),
+                Arguments.of(Material.ICE_CRYSTAL, "minecraft:ice_crystal[facing=up]"));
+    }
+
+    @Test
+    void explicitFadeWinsOverGenericIceDestroy() {
+        try (DeferredChangeHarness harness = new DeferredChangeHarness()) {
+            Block ice = harness.fragileIce(Material.BRITTLE_ICE, "minecraft:brittle_ice[age=3]");
+            BlockData target = iceData("minecraft:air");
+            harness.listener.onBlockFade(iceFade(ice, target));
+            harness.listener.onFragileIceDestroy(iceDestroy(ice, target));
+            when(ice.getBlockData()).thenReturn(target);
+            harness.runNextTick();
+            assertEquals("Block Fade", harness.captureSingleChange().actorName());
+        }
+    }
+
+    @Test
+    void iceDestroyDoesNotDuplicateAnEntityRemoval() {
+        try (DeferredChangeHarness harness = new DeferredChangeHarness()) {
+            Block ice = harness.fragileIce(Material.ICICLE, "minecraft:icicle");
+            BlockData target = iceData("minecraft:air");
+            EntityChangeBlockEvent entity = mock(EntityChangeBlockEvent.class);
+            when(entity.getBlock()).thenReturn(ice);
+            when(entity.getBlockData()).thenReturn(target);
+            when(entity.getEntity()).thenReturn(harness.player);
+            harness.listener.onFragileIceDestroy(iceDestroy(ice, target));
+            harness.listener.onEntityChangeBlock(entity);
+            when(ice.getBlockData()).thenReturn(target);
+            harness.runNextTick();
+            assertEquals(PLAYER_UUID.toString(), harness.captureSingleChange().actorUuid());
+        }
+    }
+
+    @Test
+    void cancelledSuppressedAndMaintenancePausedIceDestroyDoNotQueue() {
+        try (DeferredChangeHarness harness = new DeferredChangeHarness()) {
+            Block ice = harness.fragileIce(Material.ICE_CRYSTAL, "minecraft:ice_crystal");
+            BlockDestroyEvent event = iceDestroy(ice, iceData("minecraft:air"));
+            when(event.isCancelled()).thenReturn(true);
+            harness.listener.onFragileIceDestroy(event);
+            when(event.isCancelled()).thenReturn(false);
+            BlockLoggingSuppression.runSuppressed(() -> harness.listener.onFragileIceDestroy(event));
+            when(harness.database.maintenanceWritesPaused()).thenReturn(true);
+            harness.listener.onFragileIceDestroy(event);
+            when(harness.database.maintenanceWritesPaused()).thenReturn(false);
+            harness.runAllTasks();
+            verify(harness.scheduler, never()).runTask(eq(harness.plugin), any(Runnable.class));
+            verify(harness.database, never()).insertAsync(any());
+        }
+    }
+
+    @Test
+    void unrelatedIceDestroyResultIsNotAttributedToTheIntent() {
+        try (DeferredChangeHarness harness = new DeferredChangeHarness()) {
+            Block ice = harness.fragileIce(Material.ICICLE, "minecraft:icicle");
+            harness.listener.onFragileIceDestroy(iceDestroy(ice, iceData("minecraft:air")));
+            BlockData replacement = iceData("minecraft:stone");
+            when(ice.getBlockData()).thenReturn(replacement);
+            harness.runNextTick();
+            verify(harness.database, never()).insertAsync(any());
+        }
+    }
+
+    @Test
+    void iceFallbackDoesNotOverrideExistingLiquidLoggingOrItsConfig() {
+        for (boolean enabled : List.of(true, false)) {
+            try (DeferredChangeHarness harness = new DeferredChangeHarness()) {
+                Block ice = harness.fragileIce(Material.ICE_CRYSTAL, "minecraft:ice_crystal");
+                Block source = mock(Block.class);
+                when(source.getType()).thenReturn(Material.WATER);
+                when(harness.config.getBoolean("log-liquid-flow", true)).thenReturn(enabled);
+                BlockData target = iceData("minecraft:air");
+                io.papermc.paper.event.block.BlockBreakBlockEvent liquid =
+                        mock(io.papermc.paper.event.block.BlockBreakBlockEvent.class);
+                when(liquid.getSource()).thenReturn(source);
+                when(liquid.getBlock()).thenReturn(ice);
+                harness.listener.onFragileIceDestroy(iceDestroy(ice, target));
+                harness.listener.onBlockBrokenByBlock(liquid);
+                when(ice.getBlockData()).thenReturn(target);
+                harness.runNextTick();
+                if (enabled) {
+                    assertEquals(ChangeAction.LIQUID_BREAK, harness.captureSingleChange().action());
+                } else {
+                    verify(harness.database, never()).insertAsync(any());
+                }
+            }
+        }
+    }
+
+    @Test
+    void newIceFormationAndGrowthUseExistingSpecializedEvents() {
+        try (DeferredChangeHarness harness = new DeferredChangeHarness()) {
+            Block formed = harness.block(50, 64, 50, "minecraft:water[level=0]", "minecraft:brittle_ice[age=0]");
+            BlockFormEvent form = mock(BlockFormEvent.class);
+            when(form.getBlock()).thenReturn(formed);
+            harness.listener.onBlockGrow(form);
+            harness.listener.onBlockForm(form);
+
+            Block frost = harness.block(51, 64, 50, "minecraft:water[level=0]", "minecraft:frosted_ice[age=0]");
+            EntityBlockFormEvent entity = mock(EntityBlockFormEvent.class);
+            when(entity.getBlock()).thenReturn(frost);
+            when(entity.getEntity()).thenReturn(harness.player);
+            harness.listener.onBlockForm(entity);
+            harness.listener.onEntityBlockForm(entity);
+
+            Block icicle = harness.block(52, 64, 50, "minecraft:air", "minecraft:icicle");
+            BlockSpreadEvent spread = mock(BlockSpreadEvent.class);
+            Block source = mock(Block.class);
+            BlockState state = mock(BlockState.class);
+            when(source.getType()).thenReturn(Material.ICICLE);
+            when(state.getType()).thenReturn(Material.ICICLE);
+            when(spread.getSource()).thenReturn(source);
+            when(spread.getNewState()).thenReturn(state);
+            when(spread.getBlock()).thenReturn(icicle);
+            harness.listener.onBlockGrow(spread);
+            harness.listener.onBlockForm(spread);
+            harness.listener.onFireSpread(spread);
+            harness.runAllTasks();
+
+            ArgumentCaptor<BlockChange> changes = ArgumentCaptor.forClass(BlockChange.class);
+            verify(harness.database, times(3)).insertAsync(changes.capture());
+            assertEquals(List.of(ChangeAction.BLOCK_FORM, ChangeAction.ENTITY_BLOCK_FORM,
+                    ChangeAction.BLOCK_SPREAD), changes.getAllValues().stream().map(BlockChange::action).toList());
+        }
+    }
+
+    private static BlockData iceData(String data) {
+        BlockData result = mock(BlockData.class);
+        when(result.getAsString()).thenReturn(data);
+        return result;
+    }
+
+    private static BlockFadeEvent iceFade(Block block, BlockData target) {
+        BlockFadeEvent event = mock(BlockFadeEvent.class);
+        BlockState state = mock(BlockState.class);
+        when(state.getBlockData()).thenReturn(target);
+        when(event.getBlock()).thenReturn(block);
+        when(event.getNewState()).thenReturn(state);
+        return event;
+    }
+
+    private static BlockDestroyEvent iceDestroy(Block block, BlockData target) {
+        BlockDestroyEvent event = mock(BlockDestroyEvent.class);
+        when(event.getBlock()).thenReturn(block);
+        when(event.getNewState()).thenReturn(target);
+        return event;
+    }
 
     @Test
     void recordsBothEndsOfAFluidFlowTick() {
@@ -1520,6 +1740,15 @@ class BlockChangeListenerTest {
             when(block.getBlockData()).thenReturn(before, after);
             when(block.getState()).thenReturn(state);
             blocks.put(new BlockCoordinate(x, y, z), block);
+            return block;
+        }
+
+        private Block fragileIce(Material material, String before) {
+            Block block = block(60, 64, 60, before, before);
+            when(block.getType()).thenReturn(material);
+            BlockData data = iceData(before);
+            when(block.getBlockData()).thenReturn(data);
+            when(world.isChunkLoaded(3, 3)).thenReturn(true);
             return block;
         }
 

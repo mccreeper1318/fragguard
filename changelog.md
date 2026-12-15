@@ -2,6 +2,9 @@
 
 ## 26.4-1.2.3
 
+### Fixed
+- Deduplicated brittle ice cracking events and added targeted natural ice destruction logging (#222).
+
 ### Changed
 - Updated Paper API to 26.4 build 67-alpha and plugin version metadata (#221).
 - Guarded stable release builds against experimental Paper API dependencies (#221).
