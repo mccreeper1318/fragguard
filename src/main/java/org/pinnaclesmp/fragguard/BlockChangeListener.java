@@ -969,7 +969,12 @@ final class BlockChangeListener implements Listener {
             return;
         }
 
-        claimPendingDispense(positionOf(block), new CapturedBlockState(beforeData, beforeEntityData), Bukkit.getCurrentTick());
+        // Ordinary immediate edits need no dispenser bookkeeping when there
+        // are no observations to arbitrate (including server-free unit tests).
+        if (dispenseEvents != null && !dispenseEvents.observations.isEmpty()) {
+            claimPendingDispense(positionOf(block), new CapturedBlockState(beforeData, beforeEntityData),
+                    Bukkit.getCurrentTick());
+        }
         if (isFragileIceData(beforeData)) {
             rememberIcePrimary(positionOf(block), new CapturedBlockState(beforeData, beforeEntityData),
                     Bukkit.getCurrentTick());
