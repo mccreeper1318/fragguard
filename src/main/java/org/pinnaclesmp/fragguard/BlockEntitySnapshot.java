@@ -18,6 +18,7 @@ import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
 import org.bukkit.block.Jukebox;
 import org.bukkit.block.BlockState;
+import org.bukkit.block.data.BlockData;
 import org.bukkit.block.DecoratedPot;
 import org.bukkit.block.Lectern;
 import org.bukkit.block.Sign;
@@ -137,6 +138,9 @@ final class BlockEntitySnapshot {
                     }
                 }
                 case INVENTORY, PLAYLIST_CHEST -> describeInventory(input, details);
+            }
+            if (input.read() != -1) {
+                throw new IOException("Unexpected trailing block-entity snapshot data");
             }
             return new SnapshotDescription(kind.displayName(), details, true);
         } catch (IOException | RuntimeException exception) {
@@ -351,31 +355,7 @@ final class BlockEntitySnapshot {
                     throw new IOException("Linked jukebox restoration requires an atomic inventory history");
                 }
             }
-            Component customName = readComponent(input);
-            if (state instanceof Nameable nameable) {
-                nameable.customName(customName);
-            }
-
-            switch (kind) {
-                case SIGN -> readSign(input, (Sign) state);
-                case BANNER -> readBanner(input, (Banner) state);
-                case SKULL -> readSkull(input, (Skull) state);
-                case LECTERN -> {
-                    Lectern lectern = (Lectern) state;
-                    readInventory(input, lectern);
-                    lectern.setPage(input.readInt());
-                }
-                case DECORATED_POT -> {
-                    DecoratedPot pot = (DecoratedPot) state;
-                    readInventory(input, pot);
-                    int count = readCollectionSize(input, "decorated-pot sides");
-                    for (int index = 0; index < count; index++) {
-                        pot.setSherd(DecoratedPot.Side.valueOf(input.readUTF()), Material.valueOf(input.readUTF()));
-                    }
-                }
-                case INVENTORY -> readInventory(input, (TileStateInventoryHolder) state);
-                case PLAYLIST_CHEST -> throw new IOException("Playlist chest restoration is unsupported");
-            }
+            decodeIntoState(input, kind, state);
 
             if (!state.update(true, false)) {
                 throw new IOException("The restored block-entity state was rejected");
@@ -384,6 +364,90 @@ final class BlockEntitySnapshot {
         } catch (IOException | RuntimeException exception) {
             throw new IllegalStateException("Could not restore block-entity data at " + block.getX() + ","
                     + block.getY() + "," + block.getZ(), exception);
+        }
+    }
+
+    /**
+     * Validate the target snapshot on a detached Paper block state before any
+     * live block mutation. This invokes the real item data converter and
+     * registry/profile readers without applying the state to the world.
+     */
+    static void validateForRestore(BlockData desired, byte[] payload) {
+        String data = desired.getAsString();
+        if (payload == null) {
+            if (requiresSnapshot(data)) {
+                throw new IllegalStateException("Missing historical block-entity snapshot for " + data);
+            }
+            return;
+        }
+        try (DataInputStream input = new DataInputStream(new GZIPInputStream(new ByteArrayInputStream(payload)))) {
+            if (input.readInt() != MAGIC || input.readUnsignedByte() != FORMAT_VERSION) {
+                throw new IOException("Invalid or unsupported block-entity snapshot header");
+            }
+            Kind kind = Kind.valueOf(input.readUTF());
+            BlockState detached = desired.createBlockState();
+            if (detached == null || detached.isPlaced() || Kind.of(detached) != kind
+                    || kind == Kind.PLAYLIST_CHEST) {
+                throw new IOException("Snapshot type " + kind + " does not match a restorable " + data);
+            }
+            if (detached instanceof Jukebox && !isEmptyJukeboxSnapshot(payload)) {
+                throw new IOException("Record-bearing jukebox restoration is unsupported");
+            }
+            decodeIntoState(input, kind, detached);
+        } catch (IOException | RuntimeException exception) {
+            throw new IllegalStateException("Cannot decode historical block-entity state for " + data, exception);
+        }
+    }
+
+    static boolean requiresSnapshot(String block) {
+        if (block == null) return false;
+        int bracket = block.indexOf('[');
+        String material = (bracket >= 0 ? block.substring(0, bracket) : block)
+                .replace("minecraft:", "");
+        return material.endsWith("_sign") || material.endsWith("_banner")
+                || material.endsWith("_head") || material.endsWith("_skull")
+                || material.equals("shulker_box") || material.endsWith("_shulker_box")
+                || material.endsWith("_shelf") || material.endsWith("_copper_chest")
+                || material.equals("copper_chest")
+                || switch (material) {
+                    case "chest", "trapped_chest", "barrel", "hopper", "furnace",
+                         "blast_furnace", "smoker", "dropper", "dispenser",
+                         "brewing_stand", "lectern", "decorated_pot",
+                         "chiseled_bookshelf", "crafter", "jukebox" -> true;
+                    default -> false;
+                };
+    }
+
+    private static void decodeIntoState(DataInputStream input, Kind kind, BlockState state)
+            throws IOException {
+        Component customName = readComponent(input);
+        if (state instanceof Nameable nameable) {
+            nameable.customName(customName);
+        }
+
+        switch (kind) {
+            case SIGN -> readSign(input, (Sign) state);
+            case BANNER -> readBanner(input, (Banner) state);
+            case SKULL -> readSkull(input, (Skull) state);
+            case LECTERN -> {
+                Lectern lectern = (Lectern) state;
+                readInventory(input, lectern);
+                lectern.setPage(input.readInt());
+            }
+            case DECORATED_POT -> {
+                DecoratedPot pot = (DecoratedPot) state;
+                readInventory(input, pot);
+                int count = readCollectionSize(input, "decorated-pot sides");
+                for (int index = 0; index < count; index++) {
+                    pot.setSherd(DecoratedPot.Side.valueOf(input.readUTF()), Material.valueOf(input.readUTF()));
+                }
+            }
+            case INVENTORY -> readInventory(input, (TileStateInventoryHolder) state);
+            case PLAYLIST_CHEST -> throw new IOException("Playlist chest restoration is unsupported");
+        }
+
+        if (input.read() != -1) {
+            throw new IOException("Unexpected trailing block-entity snapshot data");
         }
     }
 
@@ -584,7 +648,14 @@ final class BlockEntitySnapshot {
         if (items.length != length) {
             throw new IOException("Incomplete serialized inventory");
         }
-        holder.getSnapshotInventory().setContents(deserializeItemsSafely(items));
+        ItemStack[] contents = deserializeItemsSafely(items);
+        var inventory = holder.getSnapshotInventory();
+        // Reject changed slot layouts instead of silently clearing or truncating
+        // a container when applying history from an older Minecraft version.
+        if (contents == null || (inventory.getSize() > 0 && contents.length != inventory.getSize())) {
+            throw new IOException("Historical inventory slot count does not match the target block");
+        }
+        inventory.setContents(contents);
     }
 
     private static void validateInventoryLength(int length) throws IOException {
