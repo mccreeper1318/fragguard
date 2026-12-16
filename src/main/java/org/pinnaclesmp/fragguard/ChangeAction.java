@@ -17,6 +17,7 @@ enum ChangeAction {
     LIQUID_BREAK("liquid.break", "LIQUID_BREAK"),
     DRAGON_EGG_TELEPORT("block.dragon_egg_teleport", "DRAGON_EGG_TELEPORT"),
     SPONGE_ABSORB("liquid.sponge_absorb", "SPONGE_ABSORB"),
+    DISPENSER_BLOCK_CHANGE("block.dispenser_change", "DISPENSER_BLOCK_CHANGE"),
     DISPENSER_LIQUID_PLACE("liquid.dispenser_place", "DISPENSER_LIQUID_PLACE"),
     DISPENSER_LIQUID_REMOVE("liquid.dispenser_remove", "DISPENSER_LIQUID_REMOVE"),
     PISTON_EXTEND("piston.extend", "PISTON_EXTEND"),
@@ -81,6 +82,7 @@ enum ChangeAction {
             case LIQUID_BREAK -> "destroyed";
             case DRAGON_EGG_TELEPORT -> "teleported";
             case SPONGE_ABSORB -> "absorbed water from";
+            case DISPENSER_BLOCK_CHANGE -> "dispensed a change at";
             case DISPENSER_LIQUID_PLACE -> "dispensed liquid into";
             case DISPENSER_LIQUID_REMOVE -> "removed liquid from";
             case PISTON_EXTEND -> "moved";

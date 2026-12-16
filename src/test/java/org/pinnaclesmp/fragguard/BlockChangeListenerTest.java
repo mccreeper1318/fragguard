@@ -4,6 +4,7 @@ import com.destroystokyo.paper.event.block.BlockDestroyEvent;
 import io.papermc.paper.block.TileStateInventoryHolder;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
+import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
@@ -44,6 +45,7 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.projectiles.ProjectileSource;
 import org.bukkit.scheduler.BukkitScheduler;
 import org.bukkit.scheduler.BukkitTask;
+import org.bukkit.util.Vector;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -896,20 +898,9 @@ class BlockChangeListenerTest {
     @Test
     void recordsDispenserBucketChangesAtTheFacingBlock() {
         try (DeferredChangeHarness harness = new DeferredChangeHarness()) {
-            Block dispenser = mock(Block.class);
-            Directional dispenserData = mock(Directional.class);
-            Block target = harness.block(21, 70, 20, "minecraft:air", "minecraft:water[level=0]");
-            ItemStack bucket = mock(ItemStack.class);
-            BlockDispenseEvent event = mock(BlockDispenseEvent.class);
-
-            when(dispenser.getBlockData()).thenReturn(dispenserData);
-            when(dispenserData.getFacing()).thenReturn(BlockFace.EAST);
-            when(dispenser.getRelative(BlockFace.EAST)).thenReturn(target);
-            when(bucket.getType()).thenReturn(Material.WATER_BUCKET);
-            when(event.getBlock()).thenReturn(dispenser);
-            when(event.getItem()).thenReturn(bucket);
-
-            harness.listener.onBlockDispense(event);
+            Block target = harness.dispenseTarget("minecraft:air");
+            harness.listener.onBlockDispense(harness.dispense(target, Material.WATER_BUCKET));
+            setData(target, "minecraft:water[level=0]");
             harness.runNextTick();
 
             BlockChange change = harness.captureSingleChange();
@@ -919,6 +910,244 @@ class BlockChangeListenerTest {
             assertEquals(21, change.x());
             assertEquals("minecraft:water[level=0]", change.afterData());
         }
+    }
+
+    @ParameterizedTest
+    @MethodSource("dispenserTransitions")
+    void recordsActualTargetTransitionsWithoutGuessingPlayer(Material item, String before, String after,
+                                                              ChangeAction action) {
+        try (DeferredChangeHarness harness = new DeferredChangeHarness()) {
+            Block target = harness.dispenseTarget(before);
+            harness.listener.onBlockDispense(harness.dispense(target, item));
+            setData(target, after);
+            harness.runNextTick();
+            BlockChange change = harness.captureSingleChange();
+            assertEquals(before, change.beforeData());
+            assertEquals(after, change.afterData());
+            assertEquals(action, change.action());
+            assertEquals("SYSTEM", change.actorUuid());
+            assertEquals(null, change.causalPlayerUuid());
+            assertEquals(action, ChangeAction.fromStorageId(action.storageId()));
+        }
+    }
+
+    private static Stream<Arguments> dispenserTransitions() {
+        return Stream.of(
+                Arguments.of(Material.STONE, "minecraft:air", "minecraft:stone", ChangeAction.DISPENSER_BLOCK_CHANGE),
+                Arguments.of(Material.IRON_AXE, "minecraft:oak_log[axis=y]", "minecraft:stripped_oak_log[axis=y]", ChangeAction.DISPENSER_BLOCK_CHANGE),
+                Arguments.of(Material.POTION, "minecraft:dirt", "minecraft:mud", ChangeAction.DISPENSER_BLOCK_CHANGE),
+                Arguments.of(Material.GLOWSTONE, "minecraft:respawn_anchor[charges=1]", "minecraft:respawn_anchor[charges=2]", ChangeAction.DISPENSER_BLOCK_CHANGE),
+                Arguments.of(Material.FLINT_AND_STEEL, "minecraft:campfire[lit=false]", "minecraft:campfire[lit=true]", ChangeAction.DISPENSER_BLOCK_CHANGE),
+                Arguments.of(Material.GLASS_BOTTLE, "minecraft:bee_nest[honey_level=5]", "minecraft:bee_nest[honey_level=0]", ChangeAction.DISPENSER_BLOCK_CHANGE),
+                Arguments.of(Material.BUCKET, "minecraft:water[level=0]", "minecraft:air", ChangeAction.DISPENSER_LIQUID_REMOVE),
+                Arguments.of(Material.WATER_BUCKET, "minecraft:oak_slab[waterlogged=false]", "minecraft:oak_slab[waterlogged=true]", ChangeAction.DISPENSER_LIQUID_PLACE),
+                Arguments.of(Material.POWDER_SNOW_BUCKET, "minecraft:air", "minecraft:powder_snow", ChangeAction.DISPENSER_LIQUID_PLACE),
+                Arguments.of(Material.STICK, "minecraft:stone", "minecraft:gold_block", ChangeAction.DISPENSER_BLOCK_CHANGE));
+    }
+
+    @Test
+    void dispenserNoOpCancelledVelocityOnlyAndPausedEventsAreIgnored() {
+        try (DeferredChangeHarness harness = new DeferredChangeHarness()) {
+            Block target = harness.dispenseTarget("minecraft:stone");
+            BlockDispenseEvent cancelled = harness.dispense(target, Material.STICK);
+            when(cancelled.isCancelled()).thenReturn(true);
+            harness.listener.onBlockDispense(cancelled);
+            BlockDispenseEvent velocity = harness.dispense(target, Material.STICK);
+            when(velocity.getVelocity()).thenReturn(new Vector(0.1, 0.2, 0.3));
+            harness.listener.onBlockDispense(velocity);
+            BlockLoggingSuppression.runSuppressed(() -> harness.listener.onBlockDispense(harness.dispense(target, Material.STICK)));
+            when(harness.database.maintenanceWritesPaused()).thenReturn(true);
+            harness.listener.onBlockDispense(harness.dispense(target, Material.STICK));
+            when(harness.database.maintenanceWritesPaused()).thenReturn(false);
+            verify(harness.scheduler, never()).runTask(eq(harness.plugin), any(Runnable.class));
+            harness.listener.onBlockDispense(harness.dispense(target, Material.STICK));
+            harness.runNextTick();
+            verify(harness.database, never()).insertAsync(any());
+        }
+    }
+
+    @Test
+    void dispenserDoesNotBypassLiquidOrFireConfig() {
+        try (DeferredChangeHarness harness = new DeferredChangeHarness()) {
+            Block target = harness.dispenseTarget("minecraft:air");
+            when(harness.config.getBoolean("log-liquid-flow", true)).thenReturn(false);
+            harness.listener.onBlockDispense(harness.dispense(target, Material.WATER_BUCKET));
+            // A custom data-pack item can also place water.
+            harness.listener.onBlockDispense(harness.dispense(target, Material.STICK));
+            setData(target, "minecraft:water[level=0]");
+            harness.runNextTick();
+
+            harness.bukkit.when(Bukkit::getCurrentTick).thenReturn(501);
+            setData(target, "minecraft:air");
+            when(harness.config.getBoolean("log-fire-spread", true)).thenReturn(false);
+            harness.listener.onBlockDispense(harness.dispense(target, Material.FLINT_AND_STEEL));
+            harness.listener.onBlockDispense(harness.dispense(target, Material.STICK));
+            setData(target, "minecraft:fire");
+            harness.runNextTick();
+            verify(harness.database, never()).insertAsync(any());
+        }
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void specializedFormWinsOverDispenserFallback(boolean specializedFirst) {
+        try (DeferredChangeHarness harness = new DeferredChangeHarness()) {
+            Block target = harness.dispenseTarget("minecraft:water[level=0]");
+            BlockFormEvent form = mock(BlockFormEvent.class);
+            when(form.getBlock()).thenReturn(target);
+            if (specializedFirst) {
+                harness.listener.onBlockForm(form);
+            }
+            harness.listener.onBlockDispense(harness.dispense(target, Material.STICK));
+            if (!specializedFirst) {
+                harness.listener.onBlockForm(form);
+            }
+            setData(target, "minecraft:ice");
+            harness.runAllTasks();
+            assertEquals(ChangeAction.BLOCK_FORM, harness.captureSingleChange().action());
+        }
+    }
+
+    @Test
+    void dispenserLavaMixingPreservesOriginalAirAndDistinctFormTransition() {
+        try (DeferredChangeHarness harness = new DeferredChangeHarness()) {
+            Block target = harness.dispenseTarget("minecraft:air");
+            harness.listener.onBlockDispense(harness.dispense(target, Material.LAVA_BUCKET));
+
+            // Paper places the liquid before firing the adjacent-water
+            // BlockFormEvent. Both real transitions are needed for rollback.
+            setData(target, "minecraft:lava[level=0]");
+            BlockFormEvent form = mock(BlockFormEvent.class);
+            when(form.getBlock()).thenReturn(target);
+            harness.listener.onBlockForm(form);
+            setData(target, "minecraft:obsidian");
+            harness.runAllTasks();
+
+            ArgumentCaptor<BlockChange> changes = ArgumentCaptor.forClass(BlockChange.class);
+            verify(harness.database, times(2)).insertAsync(changes.capture());
+            assertEquals(List.of("minecraft:air", "minecraft:lava[level=0]"),
+                    changes.getAllValues().stream().map(BlockChange::beforeData).toList());
+            assertEquals(List.of("minecraft:lava[level=0]", "minecraft:obsidian"),
+                    changes.getAllValues().stream().map(BlockChange::afterData).toList());
+            assertEquals(List.of(ChangeAction.DISPENSER_LIQUID_PLACE, ChangeAction.BLOCK_FORM),
+                    changes.getAllValues().stream().map(BlockChange::action).toList());
+        }
+    }
+
+    @Test
+    void dispenserGrowthPairDoesNotDuplicateRootOrOtherStructureBlocks() {
+        try (DeferredChangeHarness harness = new DeferredChangeHarness()) {
+            Block root = harness.dispenseTarget("minecraft:oak_sapling[stage=1]");
+            Block leaves = harness.block(21, 71, 20, "minecraft:air", "minecraft:air");
+            setData(leaves, "minecraft:air");
+            harness.listener.onBlockDispense(harness.dispense(root, Material.BONE_MEAL));
+            Location location = mock(Location.class);
+            when(location.getBlock()).thenReturn(root);
+            List<BlockState> states = List.of(harness.state(root), harness.state(leaves));
+            StructureGrowEvent structure = mock(StructureGrowEvent.class);
+            when(structure.getLocation()).thenReturn(location);
+            when(structure.getBlocks()).thenReturn(states);
+            BlockFertilizeEvent fertilize = mock(BlockFertilizeEvent.class);
+            when(fertilize.getBlock()).thenReturn(root);
+            when(fertilize.getBlocks()).thenReturn(states);
+            harness.listener.onStructureGrow(structure);
+            harness.listener.onBlockFertilize(fertilize);
+            setData(root, "minecraft:oak_log[axis=y]");
+            setData(leaves, "minecraft:oak_leaves[persistent=false]");
+            harness.runAllTasks();
+            ArgumentCaptor<BlockChange> changes = ArgumentCaptor.forClass(BlockChange.class);
+            verify(harness.database, times(2)).insertAsync(changes.capture());
+            assertEquals(List.of(ChangeAction.STRUCTURE_GROW, ChangeAction.STRUCTURE_GROW),
+                    changes.getAllValues().stream().map(BlockChange::action).toList());
+        }
+    }
+
+    @Test
+    void dispenserFertilizeKeepsOnlyUncapturedGrowthBlocks() {
+        try (DeferredChangeHarness harness = new DeferredChangeHarness()) {
+            Block crop = harness.dispenseTarget("minecraft:wheat[age=1]");
+            Block extra = harness.block(21, 71, 20, "minecraft:air", "minecraft:air");
+            setData(extra, "minecraft:air");
+            harness.listener.onBlockDispense(harness.dispense(crop, Material.BONE_MEAL));
+
+            BlockGrowEvent grow = mock(BlockGrowEvent.class);
+            when(grow.getBlock()).thenReturn(crop);
+            harness.listener.onBlockGrow(grow);
+
+            BlockFertilizeEvent fertilize = mock(BlockFertilizeEvent.class);
+            when(fertilize.getBlock()).thenReturn(crop);
+            List<BlockState> states = List.of(harness.state(crop), harness.state(extra));
+            when(fertilize.getBlocks()).thenReturn(states);
+            harness.listener.onBlockFertilize(fertilize);
+            setData(crop, "minecraft:wheat[age=3]");
+            setData(extra, "minecraft:short_grass");
+            harness.runAllTasks();
+
+            ArgumentCaptor<BlockChange> changes = ArgumentCaptor.forClass(BlockChange.class);
+            verify(harness.database, times(2)).insertAsync(changes.capture());
+            assertEquals(List.of(ChangeAction.BLOCK_GROW, ChangeAction.FERTILIZE),
+                    changes.getAllValues().stream().map(BlockChange::action).toList());
+        }
+    }
+
+    @Test
+    void dispenserFallbackDoesNotWriteAfterMaintenanceFreezes() {
+        try (DeferredChangeHarness harness = new DeferredChangeHarness()) {
+            Block target = harness.dispenseTarget("minecraft:air");
+            harness.listener.onBlockDispense(harness.dispense(target, Material.STONE));
+            setData(target, "minecraft:stone");
+            when(harness.database.maintenanceWritesPaused()).thenReturn(true);
+            harness.runNextTick();
+            verify(harness.database, never()).insertAsync(any());
+        }
+    }
+
+    @Test
+    void multipleDispenseAttemptsInOneTickRecordOneNetChange() {
+        try (DeferredChangeHarness harness = new DeferredChangeHarness()) {
+            Block target = harness.dispenseTarget("minecraft:stone");
+            harness.listener.onBlockDispense(harness.dispense(target, Material.STICK));
+            harness.listener.onBlockDispense(harness.dispense(target, Material.IRON_AXE));
+            setData(target, "minecraft:gold_block");
+            harness.runNextTick();
+            BlockChange change = harness.captureSingleChange();
+            assertEquals("minecraft:stone", change.beforeData());
+            assertEquals("minecraft:gold_block", change.afterData());
+            assertEquals("Dispenser", change.actorName());
+        }
+    }
+
+    @Test
+    void dispenserTntPrimingRemainsOwnedByDedicatedEvent() {
+        try (DeferredChangeHarness harness = new DeferredChangeHarness()) {
+            Block target = harness.dispenseTarget("minecraft:tnt[unstable=false]");
+            when(target.getType()).thenReturn(Material.TNT);
+            harness.listener.onBlockDispense(harness.dispense(target, Material.FLINT_AND_STEEL));
+            TNTPrimeEvent prime = mock(TNTPrimeEvent.class);
+            when(prime.getBlock()).thenReturn(target);
+            when(prime.getCause()).thenReturn(TNTPrimeEvent.PrimeCause.DISPENSER);
+            harness.listener.onTntPrime(prime);
+            setData(target, "minecraft:air");
+            harness.runNextTick();
+            assertEquals(ChangeAction.TNT_PRIME, harness.captureSingleChange().action());
+        }
+    }
+
+    @Test
+    void dispenserFallbackDoesNotLoadAnUnloadedChunkOrWorld() {
+        try (DeferredChangeHarness harness = new DeferredChangeHarness()) {
+            Block target = harness.dispenseTarget("minecraft:air");
+            harness.listener.onBlockDispense(harness.dispense(target, Material.STONE));
+            setData(target, "minecraft:stone");
+            when(harness.world.isChunkLoaded(1, 1)).thenReturn(false);
+            harness.runNextTick();
+            verify(harness.database, never()).insertAsync(any());
+        }
+    }
+
+    private static void setData(Block block, String value) {
+        BlockData data = iceData(value);
+        when(block.getBlockData()).thenReturn(data);
     }
 
     @Test
@@ -1785,6 +2014,35 @@ class BlockChangeListenerTest {
             when(block.getState()).thenReturn(state);
             blocks.put(new BlockCoordinate(x, y, z), block);
             return block;
+        }
+
+        private Block dispenseTarget(String before) {
+            Block target = block(21, 70, 20, before, before);
+            setData(target, before);
+            when(world.getMinHeight()).thenReturn(-64);
+            when(world.getMaxHeight()).thenReturn(320);
+            when(world.isChunkLoaded(1, 1)).thenReturn(true);
+            return target;
+        }
+
+        private BlockDispenseEvent dispense(Block target, Material itemType) {
+            Block dispenser = mock(Block.class);
+            Directional direction = mock(Directional.class);
+            when(dispenser.getType()).thenReturn(Material.DISPENSER);
+            when(dispenser.getBlockData()).thenReturn(direction);
+            when(direction.getFacing()).thenReturn(BlockFace.EAST);
+            when(dispenser.getWorld()).thenReturn(world);
+            int targetX = target.getX(), targetY = target.getY(), targetZ = target.getZ();
+            when(dispenser.getX()).thenReturn(targetX - 1);
+            when(dispenser.getY()).thenReturn(targetY);
+            when(dispenser.getZ()).thenReturn(targetZ);
+            ItemStack item = mock(ItemStack.class);
+            when(item.getType()).thenReturn(itemType);
+            BlockDispenseEvent event = mock(BlockDispenseEvent.class);
+            when(event.getBlock()).thenReturn(dispenser);
+            when(event.getItem()).thenReturn(item);
+            when(event.getVelocity()).thenReturn(new Vector(targetX, targetY, targetZ));
+            return event;
         }
 
         private Block fragileIce(Material material, String before) {
