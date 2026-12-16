@@ -1104,8 +1104,6 @@ final class FragGuardCommand implements CommandExecutor, TabCompleter, Listener 
                     continue;
                 }
 
-                validateHistoricalTarget(desired, desiredEntityData, change);
-
                 if (change.pendingAuditId() != null) {
                     if (change.pendingAuditUndo() != undo) {
                         throw new IllegalStateException("Rollback job #" + job.id() + " change "
@@ -1134,6 +1132,10 @@ final class FragGuardCommand implements CommandExecutor, TabCompleter, Listener 
                         continue;
                     }
                 }
+
+                // Recovery must classify ambiguous pending mutations before decoding a
+                // target that may no longer be relevant. No candidate bypasses preflight.
+                validateHistoricalTarget(desired, desiredEntityData, change);
 
                 if (undo) {
                     if (matchesState(actualData, actualEntityData, normalizedDesired, desiredEntityData)) {

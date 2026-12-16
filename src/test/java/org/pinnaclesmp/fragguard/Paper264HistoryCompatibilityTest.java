@@ -82,14 +82,15 @@ class Paper264HistoryCompatibilityTest {
         assertArrayEquals(legacy,undo.targetEntityData());
         assertArrayEquals(legacy,undo.appliedEntityData());
 
-        db.insertRequiredAsync(List.of(new BlockChange(now+1000,PLAYER,"Builder","world",4,64,4,
+        db.insertRequiredAsync(List.of(new BlockChange(System.currentTimeMillis(),PLAYER,"Builder","world",4,64,4,
                 ChangeAction.DISPENSER_BLOCK_CHANGE,"minecraft:air","minecraft:brittle_ice[age=0]"))).join();
         assertEquals(4,db.lookupPlayerAsync(PLAYER,null,1,20,0,30).join().totalRows());
-        var radius=db.rollbackTargetsAsync("world",1,1,6,now-5000,now+2000,20).join();
+        long upgradedAt = System.currentTimeMillis();
+        var radius=db.rollbackTargetsAsync("world",1,1,6,now-5000,upgradedAt,20).join();
         assertTrue(radius.stream().anyMatch(t->t.x()==2 && SHELF.equals(t.blockData())
                 && java.util.Arrays.equals(legacy,t.targetEntityData())));
         GuiLookupStore gui=new GuiLookupStore(upgraded.toFile(),5);
-        var raw=gui.selectRowsAsync(WORLD,"world",1,1,6,now-5000,now+2000,50).join();
+        var raw=gui.selectRowsAsync(WORLD,"world",1,1,6,now-5000,upgradedAt,50).join();
         var row=raw.stream().filter(r->r.x()==2).findFirst().orElseThrow();
         assertArrayEquals(legacy,gui.loadEventPayloadAsync(row.id()).join().beforeEntityData());
         assertFalse(LookupActivityGrouper.group(raw,15000,24).isEmpty());
