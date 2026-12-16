@@ -1096,7 +1096,6 @@ final class FragGuardCommand implements CommandExecutor, TabCompleter, Listener 
                 byte[] actualEntityData = BlockEntitySnapshot.capture(block);
                 byte[] desiredEntityData = undo ? change.beforeEntityData() : change.targetEntityData();
                 String normalizedDesired = desired.getAsString();
-                validateHistoricalTarget(desired, desiredEntityData, change);
                 preparedBatch.add(change);
 
                 if (!JukeboxRollbackSafety.allows(block, change, actualData, actualEntityData,
@@ -1104,6 +1103,8 @@ final class FragGuardCommand implements CommandExecutor, TabCompleter, Listener 
                     results.put(change.sequence(), new RollbackStepResult(change.sequence(), false, true));
                     continue;
                 }
+
+                validateHistoricalTarget(desired, desiredEntityData, change);
 
                 if (change.pendingAuditId() != null) {
                     if (change.pendingAuditUndo() != undo) {
@@ -1543,20 +1544,22 @@ final class FragGuardCommand implements CommandExecutor, TabCompleter, Listener 
                 }
                 RollbackJobChange change = queued.withWorldName(world.getName());
                 BlockData desired = parseHistoricalBlockData(change.targetData(), change);
-                validateHistoricalTarget(desired, change.targetEntityData(), change);
                 Block block = world.getBlockAt(change.x(), change.y(), change.z());
                 String actualData = block.getBlockData().getAsString();
                 byte[] actualEntityData = BlockEntitySnapshot.capture(block);
                 if (!JukeboxRollbackSafety.allows(block, change, actualData, actualEntityData,
                         desired.getAsString(), change.targetEntityData())) {
                     results.put(change.sequence(), new RollbackStepResult(change.sequence(), false, true));
-                } else if (matchesState(actualData, actualEntityData,
-                        desired.getAsString(), change.targetEntityData())) {
-                    // The stale force attempt never mutated this coordinate; another actor completed it.
-                    results.put(change.sequence(), new RollbackStepResult(change.sequence(), false, true));
                 } else {
-                    retryCandidates.add(new PreparedWorldChange(change, block, desired, actualData,
-                            actualEntityData, change.targetEntityData()));
+                    validateHistoricalTarget(desired, change.targetEntityData(), change);
+                    if (matchesState(actualData, actualEntityData,
+                            desired.getAsString(), change.targetEntityData())) {
+                        // The stale force attempt never mutated this coordinate; another actor completed it.
+                        results.put(change.sequence(), new RollbackStepResult(change.sequence(), false, true));
+                    } else {
+                        retryCandidates.add(new PreparedWorldChange(change, block, desired, actualData,
+                                actualEntityData, change.targetEntityData()));
+                    }
                 }
                 index++;
             }
