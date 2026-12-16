@@ -76,5 +76,46 @@ class ReleaseTagPolicyTest(unittest.TestCase):
         self.assertFalse(matches("PROJECT_VERSION", source, "26.3-1.2.1-beta.1"))
 
 
+    def test_actual_stable_paper_release_gate(self):
+        # Exercise the real workflow block rather than duplicating its regex.
+        import tempfile
+        import textwrap
+
+        workflow = (Path(__file__).resolve().parent.parent
+                    / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        start = workflow.index("          # The locked Paper API")
+        end = workflow.index('          echo "tag=$RAW_TAG"', start)
+        script = textwrap.dedent(workflow[start:end]) + "\necho accepted\n"
+
+        cases = (
+            ("26.4-1.2.3", "false", "26.4.build.67-alpha", False),
+            ("26.4-1.2.3", "false", "26.4.build.70-beta", False),
+            ("26.4-1.2.3", "false", "26.4.build.100-stable", True),
+            ("26.4-1.2.3", "false", "26.4.build.100-recommended", True),
+            ("26.4-1.2.3", "false", "26.3.build.241-stable", False),
+            ("26.4-1.2.3", "false", "", False),
+            ("26.4-1.2.3", "true", "26.4.build.67-alpha", True),
+            ("26.3-1.2.2", "false", "26.3.build.241-stable", True),
+        )
+        for base, prerelease, api, allowed in cases:
+            with self.subTest(base=base, prerelease=prerelease, api=api):
+                with tempfile.TemporaryDirectory() as folder:
+                    lock = Path(folder) / "gradle.lockfile"
+                    lock.write_text(
+                        ("io.papermc.paper:paper-api:" + api
+                         + "=compileClasspath,testCompileClasspath,testRuntimeClasspath\n")
+                        if api else "empty=annotationProcessor\n", encoding="utf-8")
+                    result = subprocess.run(
+                        ["bash", "-e", "-c", script], cwd=folder,
+                        env=dict(os.environ, BASE_VERSION=base,
+                                 TAG_IS_PRERELEASE=prerelease),
+                        capture_output=True, text=True,
+                    )
+                    self.assertEqual(allowed, result.returncode == 0,
+                                     result.stdout + result.stderr)
+                    if allowed:
+                        self.assertIn("accepted", result.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

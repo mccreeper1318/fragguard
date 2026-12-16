@@ -104,7 +104,12 @@ jobs:
           if match is None:
               raise SystemExit("Could not read the version from plugin.yml inside the JAR.")
 
-          print(match.group(1))
+          version = match.group(1)
+          api = re.search(r"(?m)^\s*api-version:\s*['\"]?([^'\"\s]+)['\"]?\s*$", plugin_yml)
+          if api is None or api.group(1) != version.split("-", 1)[0]:
+              raise SystemExit("plugin.yml API version does not match the target Minecraft version.")
+
+          print(version)
           PY
           )"
 
