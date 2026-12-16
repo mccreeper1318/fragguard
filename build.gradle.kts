@@ -19,12 +19,13 @@ java {
 dependencies {
     compileOnly("io.papermc.paper:paper-api:26.4.build.67-alpha")
     // Paper provides SQLite JDBC at server runtime; do not shade a conflicting
-    // copy into FragGuard. Compile/test with a pinned version for local CI.
-    compileOnly("org.xerial:sqlite-jdbc:3.55.0.0")
+    // copy into FragGuard. Match Paper 26.4 build 67's bundled driver in CI.
+    // Recheck this pin against the final stable Paper build (#228).
+    compileOnly("org.xerial:sqlite-jdbc:3.49.1.0")
     implementation("org.slf4j:slf4j-nop:2.0.20")
 
     testImplementation("io.papermc.paper:paper-api:26.4.build.67-alpha")
-    testImplementation("org.xerial:sqlite-jdbc:3.55.0.0")
+    testImplementation("org.xerial:sqlite-jdbc:3.49.1.0")
     testImplementation("org.junit.jupiter:junit-jupiter:6.1.3")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher:6.1.3")
     testImplementation("org.mockito:mockito-core:5.25.0")
@@ -51,6 +52,7 @@ tasks {
         environment("FG_COMPACTION_VALIDATION_ROWS", compactionValidationRows.get())
         // #216 subprocess crash tests launch a fresh JVM with the same test dependencies.
         systemProperty("fg.test.runtimeClasspath", sourceSets["test"].runtimeClasspath.asPath)
+        systemProperty("fg.expectedSqliteJdbc", "3.49.1.0")
         // sqlite-jdbc uses JNI. Explicit access allows tests to pass even when
         // future Java releases deny unapproved native access by default.
         jvmArgs("--enable-native-access=ALL-UNNAMED", "--illegal-native-access=deny")

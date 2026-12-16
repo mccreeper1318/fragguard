@@ -40,7 +40,9 @@ final class ShelfChangeListener implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     void onShelfInteract(PlayerInteractEvent event) {
-        if (BlockLoggingSuppression.isSuppressed() || event.getAction() != Action.RIGHT_CLICK_BLOCK) {
+        long generation = database.maintenanceObservationGeneration();
+        if (BlockLoggingSuppression.isSuppressed() || database.maintenanceWritesPaused()
+                || event.getAction() != Action.RIGHT_CLICK_BLOCK) {
             return;
         }
         if (event.useInteractedBlock() == Event.Result.DENY && event.useItemInHand() == Event.Result.DENY) {
@@ -77,6 +79,7 @@ final class ShelfChangeListener implements Listener {
                     entry.getValue(),
                     happenedAt,
                     serverTick,
+                    generation,
                     player.getUniqueId().toString(),
                     player.getName()
             );
@@ -234,6 +237,7 @@ final class ShelfChangeListener implements Listener {
                 continue;
             }
             pendingChanges.remove(position);
+            if (!observationCurrent(pending)) continue;
 
             CapturedShelfState after = captureCurrentShelfState(position, pending.before().blockData());
             if (after != null) {
@@ -267,6 +271,7 @@ final class ShelfChangeListener implements Listener {
             PendingShelfChange pending,
             CapturedShelfState after
     ) {
+        if (!observationCurrent(pending)) return;
         CapturedShelfState before = pending.before();
         if (!before.blockData().equals(after.blockData()) || Arrays.equals(before.entityData(), after.entityData())) {
             return;
@@ -287,6 +292,11 @@ final class ShelfChangeListener implements Listener {
                 before.entityData(),
                 after.entityData()
         ));
+    }
+
+    private boolean observationCurrent(PendingShelfChange pending) {
+        return !database.maintenanceWritesPaused()
+                && pending.generation() == database.maintenanceObservationGeneration();
     }
 
     private BlockFace shelfLeftOf(BlockFace facing) {
@@ -313,6 +323,7 @@ final class ShelfChangeListener implements Listener {
             CapturedShelfState before,
             long happenedAt,
             long serverTick,
+            long generation,
             String actorUuid,
             String actorName
     ) {

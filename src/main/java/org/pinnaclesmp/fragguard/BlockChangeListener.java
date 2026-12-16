@@ -134,19 +134,25 @@ final class BlockChangeListener implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     void onBlockBreak(BlockBreakEvent event) {
-        if (BlockLoggingSuppression.isSuppressed()) {
+        if (BlockLoggingSuppression.isSuppressed() || database.maintenanceWritesPaused()) {
             return;
         }
 
+        long generation = database.maintenanceObservationGeneration();
         Player player = event.getPlayer();
         UUID playerUuid = player.getUniqueId();
         PendingPlayerBreak pendingBreak = pendingPlayerBreaks.get(playerUuid);
+        if (pendingBreak != null && pendingBreak.generation != generation) {
+            pendingPlayerBreaks.remove(playerUuid, pendingBreak);
+            pendingBreak = null;
+        }
         boolean shouldScheduleFlush = pendingBreak == null;
 
         if (pendingBreak == null) {
             pendingBreak = new PendingPlayerBreak(
                     System.currentTimeMillis(),
                     Bukkit.getCurrentTick(),
+                    generation,
                     playerUuid.toString(),
                     player.getName()
             );
@@ -181,7 +187,7 @@ final class BlockChangeListener implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     void onBlockPhysics(BlockPhysicsEvent event) {
-        if (BlockLoggingSuppression.isSuppressed() || pendingPlayerBreaks.isEmpty()) {
+        if (BlockLoggingSuppression.isSuppressed() || database.maintenanceWritesPaused() || pendingPlayerBreaks.isEmpty()) {
             return;
         }
 
@@ -190,6 +196,7 @@ final class BlockChangeListener implements Listener {
         BlockPosition sourcePosition = positionOf(event.getSourceBlock());
 
         for (PendingPlayerBreak pendingBreak : pendingPlayerBreaks.values()) {
+            if (!observationCurrent(pendingBreak.generation)) continue;
             if (pendingBreak.beforeStates.containsKey(sourcePosition)
                     || pendingBreak.beforeStates.containsKey(affectedPosition)) {
                 captureBefore(pendingBreak.beforeStates, affectedBlock);
@@ -863,7 +870,8 @@ final class BlockChangeListener implements Listener {
     private void logAfterServerAppliesChange(Map<BlockPosition, CapturedBlockState> beforeStates,
                                              ChangeAction action, String actorUuid, String actorName,
                                              CausalAttribution attribution) {
-        if (BlockLoggingSuppression.isSuppressed() || beforeStates.isEmpty()) {
+        long generation = database.maintenanceObservationGeneration();
+        if (BlockLoggingSuppression.isSuppressed() || database.maintenanceWritesPaused() || beforeStates.isEmpty()) {
             return;
         }
 
@@ -873,7 +881,9 @@ final class BlockChangeListener implements Listener {
         rememberDispensePrimary(beforeStates, serverTick);
         Bukkit.getScheduler().runTask(
                 plugin,
-                () -> writeCapturedChanges(
+                () -> {
+                    if (!observationCurrent(generation)) return;
+                    writeCapturedChanges(
                         beforeStates,
                         happenedAt,
                         serverTick,
@@ -881,12 +891,18 @@ final class BlockChangeListener implements Listener {
                         actorUuid,
                         actorName,
                         attribution
-                )
+                    );
+                }
         );
     }
 
+    private boolean observationCurrent(long generation) {
+        return !database.maintenanceWritesPaused()
+                && generation == database.maintenanceObservationGeneration();
+    }
+
     private void flushPlayerBreak(UUID playerUuid, PendingPlayerBreak pendingBreak) {
-        if (!pendingPlayerBreaks.remove(playerUuid, pendingBreak)) {
+        if (!pendingPlayerBreaks.remove(playerUuid, pendingBreak) || !observationCurrent(pendingBreak.generation)) {
             return;
         }
 
@@ -1010,8 +1026,9 @@ final class BlockChangeListener implements Listener {
     }
 
     private DispenseBatch dispenseBatch(long tick) {
-        if (dispenseEvents == null || dispenseEvents.tick != tick) {
-            dispenseEvents = new DispenseBatch(tick);
+        long generation = database.maintenanceObservationGeneration();
+        if (dispenseEvents == null || dispenseEvents.tick != tick || dispenseEvents.generation != generation) {
+            dispenseEvents = new DispenseBatch(tick, generation);
         }
         return dispenseEvents;
     }
@@ -1068,12 +1085,12 @@ final class BlockChangeListener implements Listener {
 
     private boolean observedDispenseTarget(Block block) {
         return dispenseEvents != null && dispenseEvents.tick == Bukkit.getCurrentTick()
-                && !dispenseEvents.overflow && dispenseEvents.observations.containsKey(positionOf(block));
+                && observationCurrent(dispenseEvents.generation) && !dispenseEvents.overflow && dispenseEvents.observations.containsKey(positionOf(block));
     }
 
     private void flushDispenseChanges(DispenseBatch batch) {
         try {
-            if (batch.overflow || database.maintenanceWritesPaused()) {
+            if (batch.overflow || !observationCurrent(batch.generation)) {
                 return;
             }
             for (Map.Entry<BlockPosition, DispenseObservation> entry : batch.observations.entrySet()) {
@@ -1109,7 +1126,7 @@ final class BlockChangeListener implements Listener {
         String after = result.blockData();
         // Inventory-only transfers, unsuccessful attempts, and visual effects
         // are not world block changes. The admission gate also checks writes.
-        if (database.maintenanceWritesPaused() || before.blockData().equals(after)) {
+        if (!observationCurrent(batch.generation) || before.blockData().equals(after)) {
             return;
         }
         boolean bucket = observation.item() != null && (observation.item() == Material.BUCKET
@@ -1167,13 +1184,15 @@ final class BlockChangeListener implements Listener {
 
     private static final class DispenseBatch {
         private final long tick;
+        private final long generation;
         private final Set<BlockPosition> primaryPositions = new HashSet<>();
         private final Map<BlockPosition, DispenseObservation> observations = new LinkedHashMap<>();
         private boolean scheduled;
         private boolean overflow;
 
-        private DispenseBatch(long tick) {
+        private DispenseBatch(long tick, long generation) {
             this.tick = tick;
+            this.generation = generation;
         }
     }
 
@@ -1193,8 +1212,9 @@ final class BlockChangeListener implements Listener {
     }
 
     private IceEventBatch iceBatch(long tick) {
-        if (iceEvents == null || iceEvents.tick != tick) {
-            iceEvents = new IceEventBatch(tick);
+        long generation = database.maintenanceObservationGeneration();
+        if (iceEvents == null || iceEvents.tick != tick || iceEvents.generation != generation) {
+            iceEvents = new IceEventBatch(tick, generation);
         }
         return iceEvents;
     }
@@ -1245,6 +1265,7 @@ final class BlockChangeListener implements Listener {
 
     private void flushIceChanges(IceEventBatch batch) {
         try {
+            if (!observationCurrent(batch.generation)) return;
             // For each coordinate, only accept an exact observed result. In the rare
             // case of multiple distinct intended transitions at one coordinate in a
             // tick, prefer the last matching observation, not speculative history.
@@ -1289,12 +1310,14 @@ final class BlockChangeListener implements Listener {
 
     private static final class IceEventBatch {
         private final long tick;
+        private final long generation;
         private final Set<BlockPosition> primaryPositions = new HashSet<>();
         private final Map<IceTransition, IceObservation> observations = new LinkedHashMap<>();
         private boolean scheduled;
 
-        private IceEventBatch(long tick) {
+        private IceEventBatch(long tick, long generation) {
             this.tick = tick;
+            this.generation = generation;
         }
     }
 
@@ -1601,6 +1624,7 @@ final class BlockChangeListener implements Listener {
     private static final class PendingPlayerBreak {
         private final long happenedAt;
         private final long serverTick;
+        private final long generation;
         private final String actorUuid;
         private final String actorName;
         private final Map<BlockPosition, CapturedBlockState> beforeStates = new LinkedHashMap<>();
@@ -1608,11 +1632,13 @@ final class BlockChangeListener implements Listener {
         private PendingPlayerBreak(
                 long happenedAt,
                 long serverTick,
+                long generation,
                 String actorUuid,
                 String actorName
         ) {
             this.happenedAt = happenedAt;
             this.serverTick = serverTick;
+            this.generation = generation;
             this.actorUuid = actorUuid;
             this.actorName = actorName;
         }
