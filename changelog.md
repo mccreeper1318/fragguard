@@ -2,6 +2,9 @@
 
 ## 26.4-1.2.3
 
+### Added
+- Integrated compatibility checks and final release validation guide (#227).
+
 ### Fixed
 - Prevented deferred block observations from replaying across maintenance pauses (#226).
 - Validate saved block and inventory states before rollback or undo and preserve compatible 26.3 history (#225).

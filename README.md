@@ -12,24 +12,25 @@ FragGuard records block changes, lets administrators investigate activity, and r
 - **Protected rollback and undo:** Preview changes before confirming, inspect conflicts, perform radius or player-specific rollbacks, and undo eligible rollback jobs. Player rollbacks protect other players' later work; force mode does **not** bypass that protection.
 - **Local storage:** Uses SQLite in `plugins/FragGuard/fragguard.db`. History and completed rollback jobs are retained for **30 days by default**, with bounded background cleanup.
 
-## What's new in 26.3-1.2.2?
+## What's new in 26.4-1.2.3? (In development)
 
-**Automatic database maintenance** adds a one-command workflow for safely reclaiming unused SQLite space.
+- Paper 26.4 support: improved brittle ice, icicle and ice crystal history, plus expanded dispenser block-change logging.
+- Improved jukebox record history and protected unsafe playlist-chest restoration.
+- Historical block-entity validation before rollback/undo; existing schema-v9 history is retained.
+- SQLite compile/test driver matched to Paper; improved protection against stale logging across maintenance pauses.
+- Existing automatic STRICT maintenance, retention, GUI and player rollback features remain available.
 
-- New **Database Maintenance** GUI, storage overview, record counts, quick checks, and optional deep diagnostics.
-- Automatic **STRICT** compaction, full candidate verification, clean shutdown, and verified activation on the next startup.
-- Countdown Boss Bar, player notices, administrator warnings, and restricted access during maintenance.
-- Original database/sidecar backups, durable maintenance states, and crash-recovery safeguards.
-- Bounded retention cleanup, optional storage-growth alerts, and optional incremental page reclamation for compatible databases.
-- Expanded isolated recovery and scale tests, including successful synthetic compaction tests with up to **5 million history records**.
+**Coverage limits:** FragGuard records observable block changes, not every inventory transfer, entity effect or playback event. Automatic jukebox playlist transfers without paired API events are not tracked. Disc-bearing jukeboxes and known playlist chests cannot be restored safely, even with force. Custom dispenser behaviors and natural mutations that expose no usable API event may be unlogged. Unsupported historical states are rejected, not replaced with air.
 
-See the [full changelog](changelog.md) for earlier updates and complete release details.
+See the [changelog](changelog.md) and [final compatibility checklist](docs/26.4-1.2.3-integrated-validation.md). Development builds are not stable releases.
 
 ## Requirements & installation
 
 - **Paper 26.4** and **Java 25** for the in-development 26.4-1.2.3 build (currently Paper API build 67-alpha). Use the published 26.3-1.2.2 release for Paper 26.3. Stable 26.4 release follows upstream stabilization and compatibility validation.
 - Download the compatible plugin JAR from [GitHub Releases](https://github.com/mccreeper1318/fragguard/releases), place it in your server's `plugins/` folder, and **restart Paper**.
 - Use `/fg` as an OP to open the main menu. No separate database setup is needed.
+
+**SQLite:** Paper supplies the runtime JDBC driver; FragGuard does not bundle it. The current development build tests against Paper build 67's SQLite JDBC 3.49.1.0. Check the actual driver in the startup log.
 
 **Java native access:** SQLite uses a native library. On Java 24+, adding `--enable-native-access=ALL-UNNAMED` to your Java startup arguments suppresses native-access warnings and supports stricter future JVM policies:
 
@@ -111,7 +112,7 @@ Settings are in `plugins/FragGuard/config.yml`. Common options include:
 
 Other retention, write-queue, GUI, diagnostics, rollback, notifications, storage-preflight, and performance settings are explained in the [default config](src/main/resources/config.yml).
 
-**Back up before upgrading.** Fully stop the server and preserve the **entire** `plugins/FragGuard/` folder in a separate location. Do not copy a running `fragguard.db` alone—recent changes may still be in SQLite's WAL sidecar. Allow database migrations to finish; large existing databases may take longer to start.
+**Back up before upgrading.** Fully stop the server and preserve the **entire** `plugins/FragGuard/` folder and matching world folders in a separate location. Finish active rollback/undo and maintenance jobs first. Keep the matching older Paper/plugin files and configuration. Never downgrade a world converted by a newer Minecraft version; restore a matching backup if necessary. Do not copy a running `fragguard.db` alone—recent changes may still be in SQLite's WAL sidecar. Allow database migrations to finish; large existing databases may take longer to start.
 
 ## Build from source
 
