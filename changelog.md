@@ -3,6 +3,7 @@
 ## 26.4-1.2.3
 
 ### Fixed
+- Improved jukebox interaction history and protected unsafe playlist/disc restoration (#224).
 - Deduplicated brittle ice cracking events and added targeted natural ice destruction logging (#222).
 
 ### Changed

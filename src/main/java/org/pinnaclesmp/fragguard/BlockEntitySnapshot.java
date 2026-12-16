@@ -15,6 +15,7 @@ import org.bukkit.NamespacedKey;
 import org.bukkit.Registry;
 import org.bukkit.block.Banner;
 import org.bukkit.block.Block;
+import org.bukkit.block.BlockFace;
 import org.bukkit.block.BlockState;
 import org.bukkit.block.DecoratedPot;
 import org.bukkit.block.Lectern;
@@ -88,7 +89,7 @@ final class BlockEntitySnapshot {
                         output.writeUTF(pot.getSherd(side).name());
                     }
                 }
-                case INVENTORY -> writeInventory(output, (TileStateInventoryHolder) state);
+                case INVENTORY, PLAYLIST_CHEST -> writeInventory(output, (TileStateInventoryHolder) state);
             }
         } catch (IOException | RuntimeException exception) {
             throw new IllegalStateException("Could not serialize " + kind + " block-entity data", exception);
@@ -134,7 +135,7 @@ final class BlockEntitySnapshot {
                         details.add(side + " sherd: " + material);
                     }
                 }
-                case INVENTORY -> describeInventory(input, details);
+                case INVENTORY, PLAYLIST_CHEST -> describeInventory(input, details);
             }
             return new SnapshotDescription(kind.displayName(), details, true);
         } catch (IOException | RuntimeException exception) {
@@ -193,7 +194,7 @@ final class BlockEntitySnapshot {
                         output.writeUTF(input.readUTF());
                     }
                 }
-                case INVENTORY -> canonicalizeInventory(input, output);
+                case INVENTORY, PLAYLIST_CHEST -> canonicalizeInventory(input, output);
             }
 
             if (input.read() != -1) {
@@ -258,6 +259,34 @@ final class BlockEntitySnapshot {
         output.write(currentItems);
     }
 
+    static boolean isPlaylistChestSnapshot(byte[] payload) {
+        if (payload == null) return false;
+        try (DataInputStream input = new DataInputStream(new GZIPInputStream(new ByteArrayInputStream(payload)))) {
+            return input.readInt() == MAGIC && input.readUnsignedByte() == FORMAT_VERSION
+                    && Kind.PLAYLIST_CHEST.name().equals(input.readUTF());
+        } catch (IOException | RuntimeException exception) {
+            return false;
+        }
+    }
+
+    // The existing Paper item-array envelope represents an empty single slot
+    // with a zero-length item. Require a complete, well-formed snapshot, not
+    // just has_record=false or a missing historical BLOB.
+    static boolean isEmptyJukeboxSnapshot(byte[] payload) {
+        if (payload == null) return false;
+        try (DataInputStream input = new DataInputStream(new GZIPInputStream(new ByteArrayInputStream(payload)))) {
+            if (input.readInt() != MAGIC || input.readUnsignedByte() != FORMAT_VERSION
+                    || !Kind.INVENTORY.name().equals(input.readUTF())) return false;
+            readComponent(input);
+            int length = input.readInt();
+            if (length != 9) return false;
+            return input.readUnsignedByte() == PAPER_ITEM_ARRAY_SERIALIZATION_VERSION
+                    && input.readInt() == 1 && input.readInt() == 0 && input.read() == -1;
+        } catch (IOException | RuntimeException exception) {
+            return false;
+        }
+    }
+
     static void restore(Block block, byte[] payload) {
         restore(block, payload, false);
     }
@@ -282,7 +311,11 @@ final class BlockEntitySnapshot {
             }
 
             Kind kind = Kind.valueOf(input.readUTF());
-            if (Kind.of(state) != kind) {
+            Kind liveKind = Kind.of(state);
+            if (kind == Kind.PLAYLIST_CHEST || liveKind == Kind.PLAYLIST_CHEST) {
+                throw new IOException("Playlist chest restoration requires an atomic inventory history");
+            }
+            if (liveKind != kind) {
                 if (ignoreIncompatibleState) {
                     return false;
                 }
@@ -312,6 +345,7 @@ final class BlockEntitySnapshot {
                     }
                 }
                 case INVENTORY -> readInventory(input, (TileStateInventoryHolder) state);
+                case PLAYLIST_CHEST -> throw new IOException("Playlist chest restoration is unsupported");
             }
 
             if (!state.update(true, false)) {
@@ -636,7 +670,8 @@ final class BlockEntitySnapshot {
         SKULL("Player head"),
         LECTERN("Lectern"),
         DECORATED_POT("Decorated pot"),
-        INVENTORY("Container");
+        INVENTORY("Container"),
+        PLAYLIST_CHEST("Playlist chest (protected)");
 
         private final String displayName;
 
@@ -664,7 +699,18 @@ final class BlockEntitySnapshot {
             if (state instanceof DecoratedPot) {
                 return DECORATED_POT;
             }
-            return state instanceof TileStateInventoryHolder ? INVENTORY : null;
+            if (state instanceof TileStateInventoryHolder) {
+                // A chest snapshot captured above a jukebox is evidence of a
+                // potentially shared disc inventory, not a reversible transfer.
+                if (state.isPlaced() && JukeboxRollbackSafety.isChest(state.getType())) {
+                    Block below = state.getBlock().getRelative(BlockFace.DOWN);
+                    if (below.getType() == Material.JUKEBOX) {
+                        return PLAYLIST_CHEST;
+                    }
+                }
+                return INVENTORY;
+            }
+            return null;
         }
     }
 }

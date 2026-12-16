@@ -933,15 +933,28 @@ final class BlockChangeListener implements Listener {
             }
 
             byte[] afterEntityData = BlockEntitySnapshot.capture(afterBlock);
+            // Playlist mode is derived from the chest above; playback-only
+            // changes must not turn into player-owned history.
+            if (action == ChangeAction.PLAYER_INTERACT
+                    && JukeboxRollbackSafety.isJukebox(before.blockData())
+                    && JukeboxRollbackSafety.isJukebox(afterData)
+                    && JukeboxRollbackSafety.withoutPlaylistMode(before.blockData())
+                            .equals(JukeboxRollbackSafety.withoutPlaylistMode(afterData))
+                    && BlockEntitySnapshot.equivalent(before.entityData(), afterEntityData)) {
+                continue;
+            }
             if (!structuralChange && Arrays.equals(before.entityData(), afterEntityData)) {
                 continue;
             }
 
+            boolean playlistInteraction = action == ChangeAction.PLAYER_INTERACT
+                    && (JukeboxRollbackSafety.isPlaylist(before.blockData())
+                        || JukeboxRollbackSafety.isPlaylist(afterData));
             database.insertAsync(new BlockChange(
                     happenedAt,
                     serverTick,
-                    actorUuid,
-                    actorName,
+                    playlistInteraction ? SYSTEM_UUID : actorUuid,
+                    playlistInteraction ? "Jukebox Playlist" : actorName,
                     position.worldName(),
                     position.x(),
                     position.y(),
@@ -1322,7 +1335,7 @@ final class BlockChangeListener implements Listener {
                 new CapturedBlockState(
                         blockData.getAsString(),
                         BlockEntitySnapshot.capture(state),
-                        state instanceof InventoryHolder
+                        state instanceof InventoryHolder && !(state instanceof org.bukkit.block.Jukebox)
                 )
         );
 
