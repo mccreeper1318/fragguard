@@ -160,7 +160,25 @@ final class BlockEntitySnapshot {
         }
     }
 
+    static boolean equivalentIgnoringPlaylistChestLink(byte[] first, byte[] second) {
+        // Link metadata is safety evidence, not a change to chest contents.
+        // Keep it in stored snapshots and in rollback conflict comparisons.
+        if (first == null || second == null
+                || isPlaylistChestSnapshot(first) == isPlaylistChestSnapshot(second)) {
+            return false;
+        }
+        try {
+            return Arrays.equals(canonicalize(first, true), canonicalize(second, true));
+        } catch (IOException | RuntimeException exception) {
+            return false;
+        }
+    }
+
     private static byte[] canonicalize(byte[] payload) throws IOException {
+        return canonicalize(payload, false);
+    }
+
+    private static byte[] canonicalize(byte[] payload, boolean ignorePlaylistChestLink) throws IOException {
         try (DataInputStream input = new DataInputStream(new GZIPInputStream(new ByteArrayInputStream(payload)));
              ByteArrayOutputStream bytes = new ByteArrayOutputStream();
              DataOutputStream output = new DataOutputStream(bytes)) {
@@ -175,7 +193,8 @@ final class BlockEntitySnapshot {
             Kind kind = Kind.valueOf(input.readUTF());
             output.writeInt(MAGIC);
             output.writeByte(version);
-            output.writeUTF(kind.name());
+            output.writeUTF(ignorePlaylistChestLink && kind == Kind.PLAYLIST_CHEST
+                    ? Kind.INVENTORY.name() : kind.name());
             writeComponent(output, readComponent(input));
 
             switch (kind) {
@@ -323,8 +342,14 @@ final class BlockEntitySnapshot {
                 throw new IOException("Snapshot type " + kind + " does not match " + state.getType());
             }
 
-            if (state instanceof Jukebox && !isEmptyJukeboxSnapshot(payload)) {
-                throw new IOException("Record-bearing jukebox restoration requires an atomic inventory history");
+            if (state instanceof Jukebox) {
+                if (!isEmptyJukeboxSnapshot(payload) || !isEmptyJukeboxSnapshot(capture(state))) {
+                    throw new IOException("Record-bearing jukebox restoration requires an atomic inventory history");
+                }
+                Block above = JukeboxRollbackSafety.verticalNeighbor(block, BlockFace.UP);
+                if (above != null && JukeboxRollbackSafety.isChest(above.getType())) {
+                    throw new IOException("Linked jukebox restoration requires an atomic inventory history");
+                }
             }
             Component customName = readComponent(input);
             if (state instanceof Nameable nameable) {

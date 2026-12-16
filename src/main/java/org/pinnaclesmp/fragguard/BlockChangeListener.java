@@ -943,7 +943,8 @@ final class BlockChangeListener implements Listener {
                     && BlockEntitySnapshot.equivalent(before.entityData(), afterEntityData)) {
                 continue;
             }
-            if (!structuralChange && Arrays.equals(before.entityData(), afterEntityData)) {
+            if (!structuralChange && (Arrays.equals(before.entityData(), afterEntityData)
+                    || BlockEntitySnapshot.equivalentIgnoringPlaylistChestLink(before.entityData(), afterEntityData))) {
                 continue;
             }
 

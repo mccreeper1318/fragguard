@@ -82,6 +82,8 @@ class JukeboxRollbackSafetyTest {
             when(below.getType()).thenReturn(Material.AIR);
             byte[] unrelated = BlockEntitySnapshot.capture(chest);
             assertFalse(BlockEntitySnapshot.isPlaylistChestSnapshot(unrelated));
+            assertFalse(BlockEntitySnapshot.equivalent(linked, unrelated));
+            assertTrue(BlockEntitySnapshot.equivalentIgnoringPlaylistChestLink(linked, unrelated));
             assertTrue(JukeboxRollbackSafety.protectedState(data, linked));
             assertFalse(JukeboxRollbackSafety.protectedState(data, unrelated));
             RollbackJobChange job = new RollbackJobChange(0, "world",0,64,0,
@@ -111,6 +113,44 @@ class JukeboxRollbackSafetyTest {
         assertThrows(IllegalStateException.class, () -> BlockEntitySnapshot.restore(block, occupied));
         verify(inventory,never()).setContents(any(ItemStack[].class));
         verify(state,never()).update(anyBoolean(),anyBoolean());
+    }
+
+    @Test
+    void directEmptySnapshotRestoreDoesNotClearAnOccupiedJukebox() {
+        byte[] empty = snapshot(false);
+        Jukebox state = mock(Jukebox.class);
+        JukeboxInventory inventory = mock(JukeboxInventory.class);
+        Block block = mock(Block.class);
+        when(block.getState()).thenReturn(state);
+        when(state.getSnapshotInventory()).thenReturn(inventory);
+        ItemStack[] contents = {mock(ItemStack.class)};
+        when(inventory.getContents()).thenReturn(contents);
+        try (MockedStatic<ItemStack> stacks = mockStatic(ItemStack.class)) {
+            stacks.when(() -> ItemStack.serializeItemsAsBytes(contents)).thenReturn(OCCUPIED_ARRAY);
+            assertThrows(IllegalStateException.class, () -> BlockEntitySnapshot.restore(block, empty));
+        }
+        verify(inventory,never()).setContents(any(ItemStack[].class));
+        verify(state,never()).update(anyBoolean(),anyBoolean());
+    }
+
+    @Test
+    void validEmptyStandaloneSnapshotRestoresWithoutInventingADisc() {
+        byte[] empty = snapshot(false);
+        Jukebox state = mock(Jukebox.class);
+        JukeboxInventory inventory = mock(JukeboxInventory.class);
+        Block block = mock(Block.class);
+        when(block.getState()).thenReturn(state);
+        when(state.getSnapshotInventory()).thenReturn(inventory);
+        when(state.update(true, false)).thenReturn(true);
+        ItemStack[] contents = {null};
+        when(inventory.getContents()).thenReturn(contents);
+        try (MockedStatic<ItemStack> stacks = mockStatic(ItemStack.class)) {
+            stacks.when(() -> ItemStack.serializeItemsAsBytes(contents)).thenReturn(EMPTY_ARRAY);
+            stacks.when(() -> ItemStack.deserializeItemsFromBytes(EMPTY_ARRAY)).thenReturn(contents);
+            BlockEntitySnapshot.restore(block, empty);
+        }
+        verify(inventory).setContents(contents);
+        verify(state).update(true,false);
     }
 
     private byte[] snapshot(boolean occupied) {
