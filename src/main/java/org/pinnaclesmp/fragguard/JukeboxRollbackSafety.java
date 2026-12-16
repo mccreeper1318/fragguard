@@ -1,6 +1,7 @@
 package org.pinnaclesmp.fragguard;
 
 import org.bukkit.Material;
+import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
 
@@ -66,6 +67,17 @@ final class JukeboxRollbackSafety {
         return isChest(data) && BlockEntitySnapshot.isPlaylistChestSnapshot(payload);
     }
 
+    static Block verticalNeighbor(Block block, BlockFace face) {
+        World world = block.getWorld();
+        int y = block.getY() + face.getModY();
+        if (world != null && world.getMaxHeight() > world.getMinHeight()
+                && (y < world.getMinHeight() || y >= world.getMaxHeight())) {
+            return null;
+        }
+        // Vertical neighbors never cross a chunk boundary.
+        return block.getRelative(face);
+    }
+
     static boolean allows(Block block, RollbackJobChange change,
                           String actual, byte[] actualSnapshot,
                           String desired, byte[] desiredSnapshot) {
@@ -79,12 +91,12 @@ final class JukeboxRollbackSafety {
         // Recheck on the main thread immediately before mutation, including
         // retries and undo. Adjacent chest could have been placed since preview.
         if (isJukebox(actual) || isJukebox(desired)) {
-            Block above = block.getRelative(BlockFace.UP);
-            if (above == null || isChest(above.getType())) return false;
+            Block above = verticalNeighbor(block, BlockFace.UP);
+            if (above != null && isChest(above.getType())) return false;
         }
         if (isChest(actual) || isChest(desired)) {
-            Block below = block.getRelative(BlockFace.DOWN);
-            if (below == null || below.getType() == Material.JUKEBOX) return false;
+            Block below = verticalNeighbor(block, BlockFace.DOWN);
+            if (below != null && below.getType() == Material.JUKEBOX) return false;
         }
         return true;
     }

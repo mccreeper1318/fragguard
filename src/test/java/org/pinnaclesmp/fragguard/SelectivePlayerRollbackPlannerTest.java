@@ -37,6 +37,16 @@ class SelectivePlayerRollbackPlannerTest {
     }
 
     @Test
+    void playerRollbackCannotRecreateUntrackedMusicDiscs() {
+        var decision = evaluate(row(1, STEVE, null,
+                "minecraft:jukebox[has_record=false,playlist_mode=false]",
+                "minecraft:jukebox[has_record=true,playlist_mode=false]",
+                new byte[]{1}, new byte[]{2}));
+        assertEquals(SelectivePlayerRollbackPlanner.Status.UNAVAILABLE, decision.status());
+        assertNull(decision.target());
+    }
+
+    @Test
     void isolatedPlayerPlacementCanBeReversed() {
         var decision = evaluate(row(1, STEVE, null, AIR, STONE));
         assertEquals(SelectivePlayerRollbackPlanner.Status.REVERSIBLE, decision.status());

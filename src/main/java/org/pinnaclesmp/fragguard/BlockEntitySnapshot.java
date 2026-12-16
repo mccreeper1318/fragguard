@@ -16,6 +16,7 @@ import org.bukkit.Registry;
 import org.bukkit.block.Banner;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
+import org.bukkit.block.Jukebox;
 import org.bukkit.block.BlockState;
 import org.bukkit.block.DecoratedPot;
 import org.bukkit.block.Lectern;
@@ -322,6 +323,9 @@ final class BlockEntitySnapshot {
                 throw new IOException("Snapshot type " + kind + " does not match " + state.getType());
             }
 
+            if (state instanceof Jukebox && !isEmptyJukeboxSnapshot(payload)) {
+                throw new IOException("Record-bearing jukebox restoration requires an atomic inventory history");
+            }
             Component customName = readComponent(input);
             if (state instanceof Nameable nameable) {
                 nameable.customName(customName);
@@ -703,8 +707,8 @@ final class BlockEntitySnapshot {
                 // A chest snapshot captured above a jukebox is evidence of a
                 // potentially shared disc inventory, not a reversible transfer.
                 if (state.isPlaced() && JukeboxRollbackSafety.isChest(state.getType())) {
-                    Block below = state.getBlock().getRelative(BlockFace.DOWN);
-                    if (below.getType() == Material.JUKEBOX) {
+                    Block below = JukeboxRollbackSafety.verticalNeighbor(state.getBlock(), BlockFace.DOWN);
+                    if (below != null && below.getType() == Material.JUKEBOX) {
                         return PLAYLIST_CHEST;
                     }
                 }
