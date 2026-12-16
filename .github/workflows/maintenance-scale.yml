@@ -6,6 +6,7 @@ on:
   push:
     branches:
       - 'validation/maintenance-scale-100k'
+      - 'validation/maintenance-scale-100k-*'
       - 'validation/maintenance-scale-1m'
       - 'validation/maintenance-scale-5m'
   workflow_dispatch:

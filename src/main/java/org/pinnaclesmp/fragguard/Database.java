@@ -93,6 +93,8 @@ final class Database {
     private volatile boolean maintenanceBackgroundPaused;
     private final AtomicLong intentionallyUnlogged = new AtomicLong();
     private volatile long loggingPausedAtMillis;
+    // Invalidate next-tick observations across both sides of a maintenance pause.
+    private volatile long maintenanceObservationGeneration;
     private volatile int activeWriteBatchSize;
     private volatile String lastError = "";
     private final Object cleanupLock = new Object();
@@ -141,6 +143,10 @@ final class Database {
                 return jobs.next();
             }
         }, true);
+    }
+
+    long maintenanceObservationGeneration() {
+        return maintenanceObservationGeneration;
     }
 
     boolean maintenanceWritesPaused() {
@@ -206,6 +212,7 @@ final class Database {
                             new IllegalStateException("Maintenance freeze already pending"));
             }
             maintenanceBackgroundPaused = true;
+            maintenanceObservationGeneration++;
             maintenanceFreezeRequested = true;
             loggingPausedAtMillis = System.currentTimeMillis();
             DatabaseOperation<Void> barrier = new DatabaseOperation<>(
@@ -291,6 +298,7 @@ final class Database {
                 }
                 synchronized (coalescedChanges) {
                     maintenanceFrozen = false;
+                    maintenanceObservationGeneration++;
                     maintenanceFreezeRequested = false;
                     maintenanceBackgroundPaused = false;
                     loggingPausedAtMillis = 0L;
@@ -1791,6 +1799,7 @@ final class Database {
             }
             synchronized (coalescedChanges) {
                 maintenanceBackgroundPaused = true;
+                maintenanceObservationGeneration++;
                 maintenanceFreezeRequested = true;
                 maintenanceFrozen = true;
                 loggingPausedAtMillis = System.currentTimeMillis();

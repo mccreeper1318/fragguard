@@ -1093,6 +1093,59 @@ class BlockChangeListenerTest {
     }
 
     @Test
+    void iceAndDispenserObservationsDoNotReplayAcrossMaintenanceCancellation() {
+        try (DeferredChangeHarness harness = new DeferredChangeHarness()) {
+            Block ice = harness.fragileIce(Material.ICICLE, "minecraft:icicle");
+            BlockData air = iceData("minecraft:air");
+            harness.listener.onFragileIceDestroy(iceDestroy(ice, air));
+            when(ice.getBlockData()).thenReturn(air);
+            Block target = harness.dispenseTarget("minecraft:air");
+            harness.listener.onBlockDispense(harness.dispense(target, Material.STONE));
+            setData(target, "minecraft:stone");
+
+            // A complete pause/resume can occur before a scheduled comparison.
+            // The gate is open again, but neither pre-freeze observation is valid.
+            when(harness.database.maintenanceObservationGeneration()).thenReturn(2L);
+            harness.runAllTasks();
+            verify(harness.database, never()).insertAsync(any());
+
+            harness.bukkit.when(Bukkit::getCurrentTick).thenReturn(501);
+            setData(target, "minecraft:air");
+            harness.listener.onBlockDispense(harness.dispense(target, Material.STONE));
+            setData(target, "minecraft:stone");
+            harness.runNextTick();
+            assertEquals(ChangeAction.DISPENSER_BLOCK_CHANGE, harness.captureSingleChange().action());
+        }
+    }
+
+    @Test
+    void deferredJukeboxInteractionDoesNotReplayAfterFreezeAndResume() {
+        try (DeferredChangeHarness harness = new DeferredChangeHarness()) {
+            Block target = harness.block(75, 64, 75, "minecraft:jukebox[has_record=false]",
+                    "minecraft:jukebox[has_record=true]");
+            when(target.getType()).thenReturn(Material.JUKEBOX);
+            harness.listener.onPlayerInteract(harness.interactEvent(target));
+            when(harness.database.maintenanceObservationGeneration()).thenReturn(2L);
+            harness.runAllTasks();
+            verify(harness.database, never()).insertAsync(any());
+        }
+    }
+
+    @Test
+    void genericDeferredChangeDuringMaintenanceNeverQueuesForLaterReplay() {
+        try (DeferredChangeHarness harness = new DeferredChangeHarness()) {
+            Block target = harness.block(75, 64, 75, "minecraft:water[level=0]", "minecraft:ice");
+            BlockFormEvent form = mock(BlockFormEvent.class);
+            when(form.getBlock()).thenReturn(target);
+            when(harness.database.maintenanceWritesPaused()).thenReturn(true);
+            harness.listener.onBlockForm(form);
+            when(harness.database.maintenanceWritesPaused()).thenReturn(false);
+            harness.runAllTasks();
+            verify(harness.database, never()).insertAsync(any());
+        }
+    }
+
+    @Test
     void dispenserFallbackDoesNotWriteAfterMaintenanceFreezes() {
         try (DeferredChangeHarness harness = new DeferredChangeHarness()) {
             Block target = harness.dispenseTarget("minecraft:air");

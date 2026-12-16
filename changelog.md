@@ -3,6 +3,7 @@
 ## 26.4-1.2.3
 
 ### Fixed
+- Prevented deferred block observations from replaying across maintenance pauses (#226).
 - Validate saved block and inventory states before rollback or undo and preserve compatible 26.3 history (#225).
 - Improved jukebox interaction history and protected unsafe playlist/disc restoration (#224).
 - Deduplicated brittle ice cracking events and added targeted natural ice destruction logging (#222).
@@ -13,7 +14,7 @@
 - Guarded stable release builds against experimental Paper API dependencies (#221).
 - Updated Mockito to 5.25.0 and Gradle wrapper to 9.9.3 (#219).
 - Updated Gradle setup action to 6.5.0 (#229).
-- Updated SQLite JDBC compile/test dependency to 3.55.0.0 (#230).
+- Matched SQLite JDBC compile/test dependency to Paper 26.4's bundled 3.49.1.0 (#230, #226).
 
 ## 26.3-1.2.2
 

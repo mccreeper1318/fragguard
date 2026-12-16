@@ -18,6 +18,10 @@ class SQLiteNativeAccessTest {
 
         try (Connection connection = DriverManager.getConnection("jdbc:sqlite::memory:");
              Statement statement = connection.createStatement()) {
+            assertEquals(System.getProperty("fg.expectedSqliteJdbc", "3.49.1.0"),
+                    connection.getMetaData().getDriverVersion(),
+                    "CI must use the SQLite driver bundled by the pinned Paper build");
+            assertEquals("3.49.1", SqliteDriverProvenance.inspect(connection).nativeVersion());
             statement.executeUpdate("CREATE TABLE native_access_test (value INTEGER NOT NULL)");
             statement.executeUpdate("INSERT INTO native_access_test (value) VALUES (42)");
 

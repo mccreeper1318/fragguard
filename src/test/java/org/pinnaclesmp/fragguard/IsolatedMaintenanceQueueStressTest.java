@@ -50,7 +50,9 @@ class IsolatedMaintenanceQueueStressTest {
             }
             // The barrier must follow all admitted futures, without allowing
             // their transactions to escape after SQLite becomes query_only.
+            long initialGeneration = writer.maintenanceObservationGeneration();
             writer.freezeForMaintenanceAsync().get(120, TimeUnit.SECONDS);
+            assertTrue(writer.maintenanceObservationGeneration() > initialGeneration);
             CompletableFuture.allOf(accepted.toArray(CompletableFuture[]::new))
                     .get(120, TimeUnit.SECONDS);
             assertTrue(writer.maintenanceFullyFrozen());
@@ -64,7 +66,9 @@ class IsolatedMaintenanceQueueStressTest {
             assertEquals(1, writer.intentionallyUnloggedDuringMaintenance());
             assertEquals(20_000, rows(folder));
 
+            long frozenGeneration = writer.maintenanceObservationGeneration();
             writer.resumeWritesAfterCancellationAsync().get(30, TimeUnit.SECONDS);
+            assertTrue(writer.maintenanceObservationGeneration() > frozenGeneration);
             writer.insertRequiredAsync(changes(timestamp, 40_000, 1))
                     .get(30, TimeUnit.SECONDS);
             assertEquals(20_001, rows(folder));
