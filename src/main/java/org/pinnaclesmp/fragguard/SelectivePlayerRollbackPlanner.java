@@ -180,20 +180,11 @@ final class SelectivePlayerRollbackPlanner {
         if (payload != null || block == null) {
             return false;
         }
-        int bracket = block.indexOf('[');
-        String material = (bracket >= 0 ? block.substring(0, bracket) : block)
-                .replace("minecraft:", "");
-        return material.endsWith("_sign") || material.endsWith("_banner")
-                || material.endsWith("_head") || material.endsWith("_skull")
-                || material.equals("shulker_box") || material.endsWith("_shulker_box")
-                || material.endsWith("_shelf")
-                || switch (material) {
-                    case "chest", "trapped_chest", "barrel", "hopper", "furnace",
-                         "blast_furnace", "smoker", "dropper", "dispenser",
-                         "brewing_stand", "lectern", "decorated_pot",
-                         "chiseled_bookshelf", "crafter", "beehive", "bee_nest", "jukebox" -> true;
-                    default -> false;
-                };
+        // Preserve the existing conservative treatment of bee inventories,
+        // plus all supported snapshot families including 26.4 copper chests.
+        String material = block.split("\\[", 2)[0];
+        return BlockEntitySnapshot.requiresSnapshot(block)
+                || material.equals("minecraft:beehive") || material.equals("minecraft:bee_nest");
     }
 
     static final class HistoryLimitExceededException extends IllegalStateException {

@@ -1090,7 +1090,7 @@ final class FragGuardCommand implements CommandExecutor, TabCompleter, Listener 
                 }
                 RollbackJobChange change = queued.withWorldName(world.getName());
                 String desiredData = undo ? change.beforeData() : change.targetData();
-                BlockData desired = Bukkit.createBlockData(Objects.requireNonNull(desiredData, "Missing saved block state"));
+                BlockData desired = parseHistoricalBlockData(desiredData, change);
                 Block block = world.getBlockAt(change.x(), change.y(), change.z());
                 String actualData = block.getBlockData().getAsString();
                 byte[] actualEntityData = BlockEntitySnapshot.capture(block);
@@ -1133,12 +1133,16 @@ final class FragGuardCommand implements CommandExecutor, TabCompleter, Listener 
                     }
                 }
 
+                // Recovery must classify ambiguous pending mutations before decoding a
+                // target that may no longer be relevant. No candidate bypasses preflight.
+                validateHistoricalTarget(desired, desiredEntityData, change);
+
                 if (undo) {
                     if (matchesState(actualData, actualEntityData, normalizedDesired, desiredEntityData)) {
                         results.put(change.sequence(), new RollbackStepResult(change.sequence(), false, false));
                     } else if (change.appliedData() != null
                             && ((change.appliedEntityData() == null && actualEntityData != null)
-                            || !matchesState(actualData, actualEntityData,
+                            || !matchesHistoricalState(actualData, actualEntityData,
                                     change.appliedData(), change.appliedEntityData()))) {
                         // A known applied block state paired with a missing entity snapshot means the
                         // post-mutation capture failed. Do not let null act as a wildcard over inventories,
@@ -1155,7 +1159,7 @@ final class FragGuardCommand implements CommandExecutor, TabCompleter, Listener 
                 if (matchesState(actualData, actualEntityData, normalizedDesired, desiredEntityData)) {
                     results.put(change.sequence(), new RollbackStepResult(change.sequence(), false, false));
                 } else if (!job.force()
-                        && !matchesState(actualData, actualEntityData, expectedData, change.expectedEntityData())) {
+                        && !matchesHistoricalState(actualData, actualEntityData, expectedData, change.expectedEntityData())) {
                     results.put(change.sequence(), new RollbackStepResult(change.sequence(), false, true));
                 } else {
                     candidates.add(new PreparedWorldChange(change, block, desired, actualData,
@@ -1541,21 +1545,23 @@ final class FragGuardCommand implements CommandExecutor, TabCompleter, Listener 
                             + "' is not loaded or its saved UUID no longer matches.");
                 }
                 RollbackJobChange change = queued.withWorldName(world.getName());
-                BlockData desired = Bukkit.createBlockData(
-                        Objects.requireNonNull(change.targetData(), "Missing saved block state"));
+                BlockData desired = parseHistoricalBlockData(change.targetData(), change);
                 Block block = world.getBlockAt(change.x(), change.y(), change.z());
                 String actualData = block.getBlockData().getAsString();
                 byte[] actualEntityData = BlockEntitySnapshot.capture(block);
                 if (!JukeboxRollbackSafety.allows(block, change, actualData, actualEntityData,
                         desired.getAsString(), change.targetEntityData())) {
                     results.put(change.sequence(), new RollbackStepResult(change.sequence(), false, true));
-                } else if (matchesState(actualData, actualEntityData,
-                        desired.getAsString(), change.targetEntityData())) {
-                    // The stale force attempt never mutated this coordinate; another actor completed it.
-                    results.put(change.sequence(), new RollbackStepResult(change.sequence(), false, true));
                 } else {
-                    retryCandidates.add(new PreparedWorldChange(change, block, desired, actualData,
-                            actualEntityData, change.targetEntityData()));
+                    validateHistoricalTarget(desired, change.targetEntityData(), change);
+                    if (matchesState(actualData, actualEntityData,
+                            desired.getAsString(), change.targetEntityData())) {
+                        // The stale force attempt never mutated this coordinate; another actor completed it.
+                        results.put(change.sequence(), new RollbackStepResult(change.sequence(), false, true));
+                    } else {
+                        retryCandidates.add(new PreparedWorldChange(change, block, desired, actualData,
+                                actualEntityData, change.targetEntityData()));
+                    }
                 }
                 index++;
             }
@@ -2913,6 +2919,38 @@ final class FragGuardCommand implements CommandExecutor, TabCompleter, Listener 
 
     private String color(String message) {
         return LEGACY_OUTPUT.serialize(LEGACY_INPUT.deserialize(message));
+    }
+
+    private static BlockData parseHistoricalBlockData(String data, RollbackJobChange change) {
+        try {
+            return Objects.requireNonNull(Bukkit.createBlockData(
+                    Objects.requireNonNull(data, "Missing saved block state")), "Unrecognized saved block state");
+        } catch (RuntimeException exception) {
+            throw new IllegalStateException("Cannot parse saved block state at " + change.worldName() + " "
+                    + change.x() + "," + change.y() + "," + change.z() + ": " + data, exception);
+        }
+    }
+
+    private static void validateHistoricalTarget(BlockData desired, byte[] payload, RollbackJobChange change) {
+        try {
+            BlockEntitySnapshot.validateForRestore(desired, payload);
+        } catch (RuntimeException exception) {
+            throw new IllegalStateException("Cannot safely restore saved state at " + change.worldName() + " "
+                    + change.x() + "," + change.y() + "," + change.z() + ": " + exception.getMessage(), exception);
+        }
+    }
+
+    static boolean matchesHistoricalState(String actualData, byte[] actualEntityData,
+                                          String expectedData, byte[] expectedEntityData) {
+        if (matchesState(actualData, actualEntityData, expectedData, expectedEntityData)) return true;
+        // 26.3's empty standalone jukebox did not have playlist_mode. Only
+        // the explicit new false default is equivalent; true is a conflict.
+        if ("minecraft:jukebox[has_record=false]".equals(expectedData)
+                && "minecraft:jukebox[has_record=false,playlist_mode=false]".equals(actualData)
+                && BlockEntitySnapshot.isEmptyJukeboxSnapshot(expectedEntityData)) {
+            return matchesState(expectedData, actualEntityData, expectedData, expectedEntityData);
+        }
+        return false;
     }
 
     static boolean matchesState(String actualData, byte[] actualEntityData,
