@@ -10,6 +10,7 @@ import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
 import org.bukkit.block.BlockState;
 import org.bukkit.block.Lectern;
+import org.bukkit.block.Jukebox;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.block.data.Directional;
 import org.bukkit.configuration.file.FileConfiguration;
@@ -42,6 +43,7 @@ import org.bukkit.event.player.PlayerTakeLecternBookEvent;
 import org.bukkit.event.world.StructureGrowEvent;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.JukeboxInventory;
 import org.bukkit.projectiles.ProjectileSource;
 import org.bukkit.scheduler.BukkitScheduler;
 import org.bukkit.scheduler.BukkitTask;
@@ -1536,6 +1538,67 @@ class BlockChangeListenerTest {
                 verify(restorationInventory).setContents(afterContents);
             }
         }
+    }
+
+    @Test
+    void recordsJukeboxDiscSwapWithUnchangedHasRecordFlagAsSystemPlaylistHistory() {
+        try (DeferredChangeHarness harness = new DeferredChangeHarness()) {
+            String data = "minecraft:jukebox[has_record=true,playlist_mode=true]";
+            Block block = harness.block(75, 64, 75, data, data);
+            when(block.getType()).thenReturn(Material.JUKEBOX);
+            ItemStack flurry = mock(ItemStack.class);
+            ItemStack other = mock(ItemStack.class);
+            when(flurry.getType()).thenReturn(Material.MUSIC_DISC_FLURRY);
+            when(other.getType()).thenReturn(Material.MUSIC_DISC_CAT);
+            ItemStack[] before = {other};
+            ItemStack[] after = {flurry};
+            Jukebox first = jukeboxState(before);
+            Jukebox second = jukeboxState(after);
+            when(block.getState()).thenReturn(first, second);
+            byte[] firstBytes = {1,0,0,0,1,0,0,0,1,1};
+            byte[] secondBytes = {1,0,0,0,1,0,0,0,1,2};
+            try (MockedStatic<ItemStack> stacks = mockStatic(ItemStack.class)) {
+                stacks.when(() -> ItemStack.serializeItemsAsBytes(before)).thenReturn(firstBytes);
+                stacks.when(() -> ItemStack.serializeItemsAsBytes(after)).thenReturn(secondBytes);
+                stacks.when(() -> ItemStack.deserializeItemsFromBytes(firstBytes)).thenReturn(before);
+                stacks.when(() -> ItemStack.deserializeItemsFromBytes(secondBytes)).thenReturn(after);
+                harness.listener.onPlayerInteract(harness.interactEvent(block));
+                harness.runNextTick();
+                BlockChange change = harness.captureSingleChange();
+                assertEquals(data, change.beforeData());
+                assertEquals(data, change.afterData());
+                assertEquals("SYSTEM", change.actorUuid());
+                assertEquals("Jukebox Playlist", change.actorName());
+                assertFalse(Arrays.equals(change.beforeEntityData(), change.afterEntityData()));
+            }
+        }
+    }
+
+    @Test
+    void playlistModeOnlyChangeAndPlaybackNoOpDoNotCreateHistory() {
+        try (DeferredChangeHarness harness = new DeferredChangeHarness()) {
+            Block block = harness.block(75, 64, 75, "minecraft:jukebox[has_record=false,playlist_mode=false]",
+                    "minecraft:jukebox[has_record=false,playlist_mode=true]");
+            when(block.getType()).thenReturn(Material.JUKEBOX);
+            ItemStack[] contents = {null};
+            Jukebox state = jukeboxState(contents);
+            when(block.getState()).thenReturn(state);
+            byte[] empty = {1,0,0,0,1,0,0,0,0};
+            try (MockedStatic<ItemStack> stacks = mockStatic(ItemStack.class)) {
+                stacks.when(() -> ItemStack.serializeItemsAsBytes(contents)).thenReturn(empty);
+                harness.listener.onPlayerInteract(harness.interactEvent(block));
+                harness.runNextTick();
+                verify(harness.database, never()).insertAsync(any());
+            }
+        }
+    }
+
+    private static Jukebox jukeboxState(ItemStack[] contents) {
+        Jukebox state = mock(Jukebox.class);
+        JukeboxInventory inventory = mock(JukeboxInventory.class);
+        when(state.getSnapshotInventory()).thenReturn(inventory);
+        when(inventory.getContents()).thenReturn(contents);
+        return state;
     }
 
     @Test

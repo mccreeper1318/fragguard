@@ -1098,6 +1098,12 @@ final class FragGuardCommand implements CommandExecutor, TabCompleter, Listener 
                 String normalizedDesired = desired.getAsString();
                 preparedBatch.add(change);
 
+                if (!JukeboxRollbackSafety.allows(block, change, actualData, actualEntityData,
+                        normalizedDesired, desiredEntityData)) {
+                    results.put(change.sequence(), new RollbackStepResult(change.sequence(), false, true));
+                    continue;
+                }
+
                 if (change.pendingAuditId() != null) {
                     if (change.pendingAuditUndo() != undo) {
                         throw new IllegalStateException("Rollback job #" + job.id() + " change "
@@ -1315,6 +1321,14 @@ final class FragGuardCommand implements CommandExecutor, TabCompleter, Listener 
                 Block block = candidate.block();
                 String actualData = block.getBlockData().getAsString();
                 byte[] actualEntityData = BlockEntitySnapshot.capture(block);
+                if (!JukeboxRollbackSafety.allows(block, candidate.change(), actualData, actualEntityData,
+                        candidate.desired().getAsString(), candidate.desiredEntityData())) {
+                    staleAuditIds.add(auditId);
+                    results.put(candidate.change().sequence(),
+                            new RollbackStepResult(candidate.change().sequence(), false, true));
+                    index++;
+                    continue;
+                }
                 if (!matchesState(actualData, actualEntityData,
                         candidate.beforeData(), candidate.beforeEntityData())) {
                     staleAuditIds.add(auditId);
@@ -1532,7 +1546,10 @@ final class FragGuardCommand implements CommandExecutor, TabCompleter, Listener 
                 Block block = world.getBlockAt(change.x(), change.y(), change.z());
                 String actualData = block.getBlockData().getAsString();
                 byte[] actualEntityData = BlockEntitySnapshot.capture(block);
-                if (matchesState(actualData, actualEntityData,
+                if (!JukeboxRollbackSafety.allows(block, change, actualData, actualEntityData,
+                        desired.getAsString(), change.targetEntityData())) {
+                    results.put(change.sequence(), new RollbackStepResult(change.sequence(), false, true));
+                } else if (matchesState(actualData, actualEntityData,
                         desired.getAsString(), change.targetEntityData())) {
                     // The stale force attempt never mutated this coordinate; another actor completed it.
                     results.put(change.sequence(), new RollbackStepResult(change.sequence(), false, true));

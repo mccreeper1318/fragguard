@@ -116,7 +116,9 @@ final class SelectivePlayerRollbackPlanner {
             // endpoints. An intermediate chest/sign with missing legacy
             // snapshots cannot prove a continuous reversible history.
             if (unknownEntityState(row.beforeData(), row.beforeEntityData())
-                    || unknownEntityState(row.afterData(), row.afterEntityData())) {
+                    || unknownEntityState(row.afterData(), row.afterEntityData())
+                    || JukeboxRollbackSafety.protectedState(row.beforeData(), row.beforeEntityData())
+                    || JukeboxRollbackSafety.protectedState(row.afterData(), row.afterEntityData())) {
                 invalidChain = true;
             }
             if (!hasOwnedSuffix) {
@@ -189,7 +191,7 @@ final class SelectivePlayerRollbackPlanner {
                     case "chest", "trapped_chest", "barrel", "hopper", "furnace",
                          "blast_furnace", "smoker", "dropper", "dispenser",
                          "brewing_stand", "lectern", "decorated_pot",
-                         "chiseled_bookshelf", "crafter", "beehive", "bee_nest" -> true;
+                         "chiseled_bookshelf", "crafter", "beehive", "bee_nest", "jukebox" -> true;
                     default -> false;
                 };
     }
