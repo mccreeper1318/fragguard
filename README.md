@@ -12,9 +12,9 @@ FragGuard records block changes, lets administrators investigate activity, and r
 - **Protected rollback and undo:** Preview changes before confirming, inspect conflicts, perform radius or player-specific rollbacks, and undo eligible rollback jobs. Player rollbacks protect other players' later work; force mode does **not** bypass that protection.
 - **Local storage:** Uses SQLite in `plugins/FragGuard/fragguard.db`. History and completed rollback jobs are retained for **30 days by default**, with bounded background cleanup.
 
-## What's new in 26.4-1.2.3? (In development)
+## What's new in 26.4.1-1.2.3? (In development)
 
-- Paper 26.4 support: improved brittle ice, icicle and ice crystal history, plus expanded dispenser block-change logging.
+- Paper 26.4.1 support: improved brittle ice, icicle and ice crystal history, plus expanded dispenser block-change logging.
 - Improved jukebox record history and protected unsafe playlist-chest restoration.
 - Historical block-entity validation before rollback/undo; existing schema-v9 history is retained.
 - SQLite compile/test driver matched to Paper; improved protection against stale logging across maintenance pauses.
@@ -26,11 +26,11 @@ See the [changelog](changelog.md) and [final compatibility checklist](docs/26.4-
 
 ## Requirements & installation
 
-- **Paper 26.4** and **Java 25** for the in-development 26.4-1.2.3 build (currently Paper API build 67-alpha). Use the published 26.3-1.2.2 release for Paper 26.3. Stable 26.4 release follows upstream stabilization and compatibility validation.
+- **Paper 26.4.1** and **Java 25** for the in-development 26.4.1-1.2.3 build (currently Paper API build 88-beta). Use the published 26.3-1.2.2 release for Paper 26.3. Stable 26.4.1 release follows upstream stabilization and compatibility validation.
 - Download the compatible plugin JAR from [GitHub Releases](https://github.com/mccreeper1318/fragguard/releases), place it in your server's `plugins/` folder, and **restart Paper**.
 - Use `/fg` as an OP to open the main menu. No separate database setup is needed.
 
-**SQLite:** Paper supplies the runtime JDBC driver; FragGuard does not bundle it. The current development build tests against Paper build 67's SQLite JDBC 3.49.1.0. Check the actual driver in the startup log.
+**SQLite:** Paper supplies the runtime JDBC driver; FragGuard does not bundle it. The current development build tests against Paper 26.4.1 build 88's SQLite JDBC 3.49.1.0. Check the actual driver in the startup log.
 
 **Java native access:** SQLite uses a native library. On Java 24+, adding `--enable-native-access=ALL-UNNAMED` to your Java startup arguments suppresses native-access warnings and supports stricter future JVM policies:
 
@@ -122,7 +122,7 @@ Requires **Java 25** and the included Gradle wrapper:
 ./gradlew build
 ~~~
 
-The plugin JAR is generated at `build/libs/FragGuard-26.4-1.2.3.jar`. Use the versioned file appropriate to the checked-out branch/tag.
+The plugin JAR is generated at `build/libs/FragGuard-26.4.1-1.2.3.jar`. Use the versioned file appropriate to the checked-out branch/tag.
 
 ---
 

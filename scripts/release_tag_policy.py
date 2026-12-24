@@ -8,8 +8,8 @@ prereleases; numeric/ambiguous hotfix suffixes are never silently accepted.
 import re
 import sys
 
-BASE = r"([0-9]+\.[0-9]+-[0-9]+\.[0-9]+\.[0-9]+)"
-TAG = re.compile(rf"^v?{BASE}(?:-([0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*))?$")
+BASE = r"([0-9]+\.[0-9]+(?:\.[0-9]+)?-[0-9]+\.[0-9]+\.[0-9]+)"
+TAG = re.compile(rf"^(?:v\.?)?{BASE}(?:-([0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*))?$")
 HOTFIX = re.compile(r"h\.[1-9][0-9]*")
 
 
@@ -21,7 +21,7 @@ def parse_tag(raw_tag: str) -> tuple[str, str, bool]:
     version = base + (f"-{suffix}" if suffix is not None else "")
     if suffix is None or HOTFIX.fullmatch(suffix):
         return base, version, False
-    if suffix == "h" or suffix.startswith("h."):
+    if suffix.startswith("h"):
         raise ValueError("Hotfix suffix must be -h.1, -h.2, ... (positive integer)")
     return base, version, True
 
