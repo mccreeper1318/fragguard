@@ -13,6 +13,10 @@ updates:
       # upgrade ordering; older 26.2-rc-2.build.*-alpha coordinates were proposed
       # as upgrades from the newer 26.2.build.* line. Review Paper API updates manually.
       - dependency-name: "io.papermc.paper:paper-api"
+      # Paper supplies SQLite at runtime. Re-pin alongside Paper after checking its
+      # server build; routine version bumps would invalidate the matched-driver tests.
+      - dependency-name: "org.xerial:sqlite-jdbc"
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
     groups:
       routine-gradle-updates:
         applies-to: "version-updates"
