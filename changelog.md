@@ -1,6 +1,6 @@
 # FG Changelog
 
-## 26.4-1.2.3
+## 26.4.1-1.2.3
 
 ### Added
 - Integrated compatibility checks and final release validation guide (#227).
@@ -13,7 +13,8 @@
 
 ### Changed
 - Expanded dispenser block-change logging for Paper 26.4 and deduplicated dispenser-driven growth (#223).
-- Updated Paper API to 26.4 build 67-alpha and plugin version metadata (#221).
+- Updated Paper API to 26.4.1 build 88-beta and plugin version metadata (#221, #228).
+- Added support for three-part Minecraft version prefixes in release packaging (#228).
 - Guarded stable release builds against experimental Paper API dependencies (#221).
 - Updated Mockito to 5.25.0 and Gradle wrapper to 9.9.3 (#219).
 - Updated Gradle setup action to 6.5.0 (#229).

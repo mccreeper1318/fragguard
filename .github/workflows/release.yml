@@ -65,19 +65,19 @@ jobs:
             VERSION="${VERSION#v}"
           fi
 
-          # Stable examples: 26.2-1.1.0 and 26.3-1.2.1-h.1 (Hotfix 1)
-          # Prerelease examples: 26.2-1.1.0-beta.1, 26.2-1.1.0-rc.1
-          if [[ "$VERSION" =~ ^([0-9]+\.[0-9]+-[0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$ ]]; then
+          # Stable examples: 26.2-1.1.0, 26.4.1-1.2.3 and 26.4.1-1.2.3-h.1 (Hotfix 1)
+          # Prerelease examples: 26.4.1-1.2.3-beta.1, 26.4.1-1.2.3-rc.1
+          if [[ "$VERSION" =~ ^([0-9]+\.[0-9]+(\.[0-9]+)?-[0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$ ]]; then
             BASE_VERSION="${BASH_REMATCH[1]}"
           else
             echo "Invalid FragGuard release tag: $RAW_TAG"
-            echo "Expected 26.2-1.1.0, 26.3-1.2.1-h.1 (stable), or 26.2-1.1.0-beta.1 (prerelease); optional v prefix."
+            echo "Expected 26.2-1.1.0 or 26.4.1-1.2.3 (stable), -h.1 (hotfix) or -beta.1 (prerelease); optional v prefix."
             exit 1
           fi
 
           TAG_IS_PRERELEASE=false
           if [[ "$VERSION" != "$BASE_VERSION" ]]; then
-            if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+-[0-9]+\.[0-9]+\.[0-9]+-h\.[1-9][0-9]*$ ]]; then
+            if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?-[0-9]+\.[0-9]+\.[0-9]+-h\.[1-9][0-9]*$ ]]; then
               echo "Stable hotfix tag: $VERSION"
             elif [[ "$VERSION" == *-h* ]]; then
               echo "Invalid hotfix suffix; expected -h.1, -h.2, etc."
@@ -116,7 +116,7 @@ jobs:
           # The hotfix branch builds a distinct -h.1 JAR for pre-merge testing.
           # A later hotfix tag from that same base can still be packaged.
           PROJECT_VERSION_BASE="$PROJECT_VERSION"
-          if [[ "$PROJECT_VERSION" =~ ^([0-9]+\.[0-9]+-[0-9]+\.[0-9]+\.[0-9]+)-h\.[1-9][0-9]*$ ]]; then
+          if [[ "$PROJECT_VERSION" =~ ^([0-9]+\.[0-9]+(\.[0-9]+)?-[0-9]+\.[0-9]+\.[0-9]+)-h\.[1-9][0-9]*$ ]]; then
             PROJECT_VERSION_BASE="${BASH_REMATCH[1]}"
           fi
           if [[ "$PROJECT_VERSION_BASE" != "$BASE_VERSION" ]]; then
@@ -129,16 +129,19 @@ jobs:
 
           # The locked Paper API must match the release's Minecraft prefix.
           # Refuse stable releases (including hotfixes) using experimental builds.
-          if [[ "$TAG_IS_PRERELEASE" == "false" ]]; then
-            PAPER_VERSION="${BASE_VERSION%%-*}"
-            PAPER_LOCK="$(grep '^io\.papermc\.paper:paper-api:' gradle.lockfile || true)"
-            PAPER_LOCK_PREFIX="io.papermc.paper:paper-api:$PAPER_VERSION.build."
-            PAPER_BUILD="${PAPER_LOCK#"$PAPER_LOCK_PREFIX"}"
-            if [[ "$PAPER_LOCK" != "$PAPER_LOCK_PREFIX"* || ! "$PAPER_BUILD" =~ ^[0-9]+-(stable|recommended)=[^[:space:]]+$ ]]; then
-              echo "Stable release requires a locked stable Paper $PAPER_VERSION API."
-              echo "Found: $PAPER_LOCK"
-              exit 1
-            fi
+          PAPER_VERSION="${BASE_VERSION%%-*}"
+          PAPER_LOCK="$(grep '^io\.papermc\.paper:paper-api:' gradle.lockfile || true)"
+          PAPER_LOCK_PREFIX="io.papermc.paper:paper-api:$PAPER_VERSION.build."
+          PAPER_BUILD="${PAPER_LOCK#"$PAPER_LOCK_PREFIX"}"
+          if [[ "$PAPER_LOCK" != "$PAPER_LOCK_PREFIX"* || ! "$PAPER_BUILD" =~ ^[0-9]+-(alpha|beta|stable|recommended)=[^[:space:]]+$ ]]; then
+            echo "Release requires a locked Paper $PAPER_VERSION API."
+            echo "Found: $PAPER_LOCK"
+            exit 1
+          fi
+          if [[ "$TAG_IS_PRERELEASE" == "false" && ! "$PAPER_BUILD" =~ ^[0-9]+-(stable|recommended)=[^[:space:]]+$ ]]; then
+            echo "Stable release requires a locked stable Paper $PAPER_VERSION API."
+            echo "Found: $PAPER_LOCK"
+            exit 1
           fi
 
           echo "tag=$RAW_TAG" >> "$GITHUB_OUTPUT"
@@ -232,7 +235,11 @@ jobs:
           if match is None:
               raise SystemExit("Could not read the version from plugin.yml inside the JAR.")
 
-          print(match.group(1))
+          version = match.group(1)
+          api = re.search(r"(?m)^\s*api-version:\s*['\"]?([^'\"\s]+)['\"]?\s*$", plugin_yml)
+          if api is None or api.group(1) != version.split("-", 1)[0]:
+              raise SystemExit("plugin.yml API version does not match the target Minecraft version.")
+          print(version)
           PY
           )"
 
@@ -260,12 +267,12 @@ jobs:
 
           jar_path, version = sys.argv[1:]
           version_match = re.match(
-              r"^(\d+)\.(\d+)-(\d+)\.(\d+)\.(\d+)(?:-|$)", version
+              r"^(\d+)\.(\d+)(?:\.(\d+))?-(\d+)\.(\d+)\.(\d+)(?:-|$)", version
           )
           if version_match is None:
               raise SystemExit(f"Invalid release version for service verification: {version}")
 
-          if tuple(map(int, version_match.groups())) < (26, 3, 1, 2, 1):
+          if tuple(int(part or 0) for part in version_match.groups()) < (26, 3, 0, 1, 2, 1):
               print(f"Skipping new service-descriptor checks for legacy release {version}")
               sys.exit(0)
 
