@@ -19,6 +19,7 @@
 - Updated Gradle setup action to 6.5.0 (#229).
 - Matched SQLite JDBC compile/test dependency to Paper 26.4's bundled 3.49.1.0 (#230, #226).
 - Prevented routine SQLite JDBC upgrades from drifting away from Paper's runtime driver (PR #239).
+- Updated Gradle wrapper to 9.9.4 (PR #238).
 
 ## 26.3-1.2.2
 
