@@ -8,7 +8,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerJoinEvent;
-import org.bukkit.event.player.PlayerLoginEvent;
+import org.bukkit.event.player.PlayerKickEvent;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitTask;
 
@@ -17,22 +17,21 @@ import java.util.Objects;
 import java.util.function.LongSupplier;
 
 /**
- * Main-thread maintenance admission protection. PlayerLoginEvent runs after
- * Paper has a Player with usable permissions; AsyncPlayerPreLoginEvent does not.
- * A second check on join and a repeating online check cover phase transitions
- * and permission changes without reading permissions off the login thread.
+ * Main-thread maintenance admission protection. Paper's connection-validation
+ * stages expose a profile, not a Player with authoritative Bukkit permissions.
+ * Check the fully initialized player synchronously on join, before gameplay,
+ * and repeat online checks for phase transitions and permission changes.
  */
 final class MaintenanceAdmissionGate implements Listener, AutoCloseable {
     private static final LegacyComponentSerializer INPUT =
             LegacyComponentSerializer.legacyAmpersand();
-    private static final LegacyComponentSerializer OUTPUT =
-            LegacyComponentSerializer.legacySection();
-
     private final JavaPlugin plugin;
     private final MaintenanceCoordinator coordinator;
     private final LongSupplier clock;
     private final Component kickReason;
-    private final String loginDenial;
+    private final Component loginDenial;
+    // Only set during our synchronous admission kick, including its nested kick event.
+    private Player denyingJoin;
     private volatile boolean activationPending;
     private volatile boolean cancellationPending;
     // An in-flight early countdown cancellation must remain tracked across
@@ -47,7 +46,7 @@ final class MaintenanceAdmissionGate implements Listener, AutoCloseable {
         this.coordinator = Objects.requireNonNull(coordinator);
         this.clock = Objects.requireNonNull(clock);
         this.kickReason = INPUT.deserialize(Objects.requireNonNull(kickReason));
-        this.loginDenial = OUTPUT.serialize(INPUT.deserialize(Objects.requireNonNull(loginDenial)));
+        this.loginDenial = INPUT.deserialize(Objects.requireNonNull(loginDenial));
     }
 
     void start() {
@@ -139,20 +138,38 @@ final class MaintenanceAdmissionGate implements Listener, AutoCloseable {
     }
 
     @EventHandler(priority = EventPriority.HIGHEST)
-    public void onLogin(PlayerLoginEvent event) {
-        // PlayerLoginEvent is synchronous on Paper. Checking permissions in
-        // AsyncPlayerPreLoginEvent would not be safe or authoritative.
-        if (!stopped && restricted() && !MaintenanceNoticeDisplay.bypass(event.getPlayer())) {
-            event.disallow(PlayerLoginEvent.Result.KICK_OTHER, loginDenial);
+    public void onJoin(PlayerJoinEvent event) {
+        // Paper's join event runs on the server thread, after permissions can
+        // be evaluated and before normal gameplay. Do not register the legacy
+        // login event: merely listening to it disables Paper reconfiguration.
+        // Leave earlier login/connection validation (bans, whitelist, etc.)
+        // entirely to Paper and other plugins.
+        Player player = event.getPlayer();
+        if (stopped || !restricted() || !player.isConnected()
+                || MaintenanceNoticeDisplay.bypass(player)) return;
+
+        event.joinMessage(null);
+        Player previous = denyingJoin;
+        denyingJoin = player;
+        try {
+            // Preserve the configured admission denial, distinct from the
+            // message for players already online when maintenance begins.
+            player.kick(loginDenial);
+        } finally {
+            denyingJoin = previous;
         }
     }
 
     @EventHandler(priority = EventPriority.HIGHEST)
-    public void onJoin(PlayerJoinEvent event) {
-        // Fail closed if activation or a permission change occurs *between*
-        // Paper's login authorization and the actual player join.
-        if (!stopped && restricted() && !MaintenanceNoticeDisplay.bypass(event.getPlayer())) {
-            event.getPlayer().kick(kickReason);
+    public void onAdmissionKick(PlayerKickEvent event) {
+        // Unlike a legacy login denial, a gameplay kick is cancellable.
+        // Protect only our in-flight admission denial; do not change kicks
+        // from other plugins or the ordinary periodic enforcement path.
+        if (denyingJoin == event.getPlayer()
+                && event.getCause() == PlayerKickEvent.Cause.PLUGIN
+                && loginDenial.equals(event.reason())) {
+            event.setCancelled(false);
+            event.leaveMessage(null);
         }
     }
 

@@ -1,17 +1,23 @@
 package org.pinnaclesmp.fragguard;
 
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.event.player.PlayerJoinEvent;
-import org.bukkit.event.player.PlayerLoginEvent;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.player.PlayerKickEvent;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitScheduler;
 import org.bukkit.scheduler.BukkitTask;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 
+import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -25,6 +31,77 @@ class MaintenanceAdmissionGateTest {
     private static final UUID ADMIN = UUID.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
     private static final String KICK = "&cMaintenance is active. Please come back later.";
     private static final String DENY = "&cServer maintenance is underway.";
+    private static final Component KICK_COMPONENT = LegacyComponentSerializer.legacyAmpersand().deserialize(KICK);
+    private static final Component DENY_COMPONENT = LegacyComponentSerializer.legacyAmpersand().deserialize(DENY);
+
+    @Test
+    void registersOnlySupportedSynchronousJoinAndAdmissionKickHandlers() {
+        var handlers = Arrays.stream(MaintenanceAdmissionGate.class.getDeclaredMethods())
+                .filter(method -> method.isAnnotationPresent(EventHandler.class))
+                .collect(Collectors.toList());
+        assertEquals(Set.of(PlayerJoinEvent.class, PlayerKickEvent.class),
+                handlers.stream().map(method -> method.getParameterTypes()[0]).collect(Collectors.toSet()));
+        assertEquals(2, handlers.size(), "No legacy/async login listener may be registered");
+        for (var handler : handlers) {
+            assertEquals(EventPriority.HIGHEST, handler.getAnnotation(EventHandler.class).priority());
+        }
+    }
+
+    @Test
+    void idleJoinAndReconnectLeavePermissionsAndMessagesUntouched() {
+        MaintenanceCoordinator coordinator = mock(MaintenanceCoordinator.class);
+        when(coordinator.snapshot()).thenReturn(MaintenanceSnapshot.idle());
+        when(coordinator.blocksNewJobs()).thenReturn(false);
+        Player ordinary = player(false, false);
+        try (var gate = gate(coordinator)) {
+            assertAllowed(gate, ordinary);
+            assertAllowed(gate, ordinary);
+            verify(ordinary, never()).isOp();
+            verify(ordinary, never()).hasPermission(anyString());
+        }
+    }
+
+    @Test
+    void alreadyDisconnectedJoinDoesNotReplaceAnotherPluginsDenial() {
+        MaintenanceCoordinator coordinator = mock(MaintenanceCoordinator.class);
+        when(coordinator.snapshot()).thenReturn(MaintenanceSnapshot.idle());
+        when(coordinator.blocksNewJobs()).thenReturn(true);
+        Player disconnected = player(false, false);
+        when(disconnected.isConnected()).thenReturn(false);
+        try (var gate = gate(coordinator)) {
+            assertAllowed(gate, disconnected);
+            verify(disconnected, never()).isOp();
+            verify(disconnected, never()).hasPermission(anyString());
+        }
+    }
+
+    @Test
+    void admissionKickIsProtectedWithoutChangingOtherPluginsKicks() {
+        MaintenanceCoordinator coordinator = mock(MaintenanceCoordinator.class);
+        when(coordinator.snapshot()).thenReturn(MaintenanceSnapshot.idle());
+        when(coordinator.blocksNewJobs()).thenReturn(true);
+        Player ordinary = player(false, false);
+        Player other = player(false, false);
+        try (var gate = gate(coordinator)) {
+            var unrelated = cancelledKick(ordinary, Component.text("Other plugin"));
+            var otherPlayer = cancelledKick(other, DENY_COMPONENT);
+            var admission = cancelledKick(ordinary, DENY_COMPONENT);
+            doAnswer(call -> {
+                gate.onAdmissionKick(unrelated);
+                gate.onAdmissionKick(otherPlayer);
+                gate.onAdmissionKick(admission);
+                return null;
+            }).when(ordinary).kick(DENY_COMPONENT);
+            assertDenied(gate, ordinary);
+            assertTrue(unrelated.isCancelled());
+            assertTrue(otherPlayer.isCancelled());
+            assertFalse(admission.isCancelled(), "Do not let a cancelled kick bypass admission");
+            assertNull(admission.leaveMessage());
+            var later = cancelledKick(ordinary, DENY_COMPONENT);
+            gate.onAdmissionKick(later);
+            assertTrue(later.isCancelled(), "Admission-kick scope must be cleared");
+        }
+    }
 
     @Test
     void allowsEveryoneDuringCountdownAndDeniesOnlyUntrustedAfterActivation() {
@@ -83,15 +160,12 @@ class MaintenanceAdmissionGateTest {
             assertDenied(gate, regular);
             assertAllowed(gate, staff);
 
-            PlayerJoinEvent lateJoin = mock(PlayerJoinEvent.class);
-            when(lateJoin.getPlayer()).thenReturn(regular);
-            gate.onJoin(lateJoin);
-            verify(regular).kick(any(Component.class));
+            verify(regular).kick(DENY_COMPONENT);
             bukkit.when(Bukkit::getOnlinePlayers).thenReturn(List.of(regular, staff));
             assertTrue(gate.beginActivation(countdown));
             // The deadline callback immediately removes non-bypass players,
             // without waiting for the asynchronous ACTIVE state write.
-            verify(regular, times(2)).kick(any(Component.class));
+            verify(regular).kick(KICK_COMPONENT);
             verify(staff, never()).kick(any(Component.class));
             state.set(countdown.withPhase(MaintenancePhase.ACTIVE, "active"));
             gate.activationCompleted();
@@ -274,7 +348,7 @@ class MaintenanceAdmissionGateTest {
             gate.beginCancellation(true); // query_only has not yet been cleared.
             assertTrue(gate.restricted());
             assertDenied(gate, regular);
-            verify(regular).kick(any(Component.class));
+            verify(regular).kick(KICK_COMPONENT);
             gate.cancellationFailed();
             assertTrue(gate.restricted());
             gate.cancellationCompleted();
@@ -300,10 +374,9 @@ class MaintenanceAdmissionGateTest {
             verify(ordinary).kick(any(Component.class));
             verify(staff, never()).kick(any(Component.class));
 
-            PlayerJoinEvent lateJoin = mock(PlayerJoinEvent.class);
-            when(lateJoin.getPlayer()).thenReturn(ordinary);
-            gate.onJoin(lateJoin);
-            verify(ordinary, times(2)).kick(any(Component.class));
+            assertDenied(gate, ordinary);
+            verify(ordinary).kick(KICK_COMPONENT);
+            verify(ordinary).kick(DENY_COMPONENT);
 
             when(staff.hasPermission("fragguard.maintenance.bypass")).thenReturn(false);
             gate.enforceOnline();
@@ -326,21 +399,30 @@ class MaintenanceAdmissionGateTest {
         when(coordinator.blocksNewJobs()).thenAnswer(ignored ->
                 phase.get().blocksNewJobs());
 
+        Player ordinary = player(false, false);
         try (MockedStatic<Bukkit> bukkit = mockStatic(Bukkit.class);
              var gate = gate(coordinator)) {
             bukkit.when(Bukkit::getOnlinePlayers).thenReturn(List.of());
             assertTrue(gate.beginActivation(countdown));
             gate.activationFailed();
             assertTrue(gate.restricted(), "failed disk write must not reopen the login gate");
+            assertDenied(gate, ordinary);
             for (MaintenancePhase locked : List.of(MaintenancePhase.ACTIVE,
                     MaintenancePhase.COMPACTING, MaintenancePhase.VERIFYING,
                     MaintenancePhase.READY_TO_SWAP, MaintenancePhase.FAILED)) {
                 phase.set(locked);
                 assertTrue(gate.restricted(), locked + " must deny access");
+                assertDenied(gate, ordinary);
             }
             phase.set(MaintenancePhase.CANCELLED);
             gate.enforceOnline();
             assertFalse(gate.restricted(), "explicit cancellation reopens admissions");
+            assertAllowed(gate, ordinary);
+            // A successful activation/restart returns the gate to IDLE too.
+            phase.set(MaintenancePhase.IDLE);
+            when(coordinator.snapshot()).thenReturn(MaintenanceSnapshot.idle());
+            gate.enforceOnline();
+            assertAllowed(gate, ordinary);
         }
     }
 
@@ -369,18 +451,41 @@ class MaintenanceAdmissionGateTest {
     }
 
     private static void assertAllowed(MaintenanceAdmissionGate gate, Player player) {
-        PlayerLoginEvent login = mock(PlayerLoginEvent.class);
-        when(login.getPlayer()).thenReturn(player);
-        gate.onLogin(login);
-        verify(login, never()).disallow(any(PlayerLoginEvent.Result.class), anyString());
+        PlayerJoinEvent join = join(player);
+        long before = kickCalls(player);
+        gate.onJoin(join);
+        assertEquals(before, kickCalls(player), "An allowed join must not kick the player");
+        verify(join, never()).joinMessage(nullable(Component.class));
     }
 
     private static void assertDenied(MaintenanceAdmissionGate gate, Player player) {
-        PlayerLoginEvent login = mock(PlayerLoginEvent.class);
-        when(login.getPlayer()).thenReturn(player);
-        gate.onLogin(login);
-        verify(login).disallow(eq(PlayerLoginEvent.Result.KICK_OTHER),
-                contains("Server maintenance"));
+        PlayerJoinEvent join = join(player);
+        long before = kickCalls(player);
+        int priorDenials = (int) mockingDetails(player).getInvocations().stream()
+                .filter(invocation -> invocation.getMethod().getName().equals("kick"))
+                .filter(invocation -> DENY_COMPONENT.equals(invocation.getArgument(0)))
+                .count();
+        gate.onJoin(join);
+        assertEquals(before + 1, kickCalls(player), "Deny synchronously during the join event");
+        verify(player, times(priorDenials + 1)).kick(DENY_COMPONENT);
+        verify(join).joinMessage(null);
+    }
+
+    private static PlayerJoinEvent join(Player player) {
+        PlayerJoinEvent event = mock(PlayerJoinEvent.class);
+        when(event.getPlayer()).thenReturn(player);
+        return event;
+    }
+
+    private static long kickCalls(Player player) {
+        return mockingDetails(player).getInvocations().stream()
+                .filter(invocation -> invocation.getMethod().getName().equals("kick")).count();
+    }
+
+    private static PlayerKickEvent cancelledKick(Player player, Component reason) {
+        var event = new PlayerKickEvent(player, reason, Component.text("left"), PlayerKickEvent.Cause.PLUGIN);
+        event.setCancelled(true);
+        return event;
     }
 
     private static MaintenanceAdmissionGate gate(MaintenanceCoordinator coordinator) {
@@ -394,6 +499,7 @@ class MaintenanceAdmissionGateTest {
 
     private static Player player(boolean operator, boolean delegated) {
         Player player = mock(Player.class);
+        when(player.isConnected()).thenReturn(true);
         when(player.isOp()).thenReturn(operator);
         if (!operator) {
             when(player.hasPermission("fragguard.maintenance.bypass")).thenReturn(delegated);
