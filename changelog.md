@@ -6,6 +6,7 @@
 - Integrated compatibility checks and final release validation guide (#227).
 
 ### Fixed
+- Fixed STRICT maintenance on local Windows NTFS and clarified storage failure messages (#242).
 - Removed deprecated login listener to preserve Paper reconfiguration while enforcing maintenance admission (#241).
 - Prevented deferred block observations from replaying across maintenance pauses (#226).
 - Validate saved block and inventory states before rollback or undo and preserve compatible 26.3 history (#225).

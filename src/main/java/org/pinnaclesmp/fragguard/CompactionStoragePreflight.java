@@ -344,7 +344,7 @@ final class CompactionStoragePreflight implements AutoCloseable {
             throw new IOException("Unsafe FragGuard active database or data directory");
         }
         if (!Files.exists(candidatesDirectory, LinkOption.NOFOLLOW_LINKS)) {
-            Files.createDirectory(candidatesDirectory);
+            MaintenanceFiles.createDirectory(candidatesDirectory);
         }
         if (!isDirectory(candidatesDirectory)) {
             throw new IOException("Compaction candidate directory is unsafe");

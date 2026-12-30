@@ -1,14 +1,10 @@
 package org.pinnaclesmp.fragguard;
 
 import java.io.IOException;
-import java.nio.channels.FileChannel;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.nio.file.StandardOpenOption;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -54,8 +50,7 @@ final class AbandonedCandidateQuarantine {
         if (files == 0) return null;
         Path archiveRoot = root.resolve("compaction-candidates-old");
         if (!Files.exists(archiveRoot, LinkOption.NOFOLLOW_LINKS)) {
-            Files.createDirectory(archiveRoot);
-            fsync(root);
+            MaintenanceFiles.createDirectory(archiveRoot);
         }
         if (Files.isSymbolicLink(archiveRoot)
                 || !Files.isDirectory(archiveRoot, LinkOption.NOFOLLOW_LINKS)) {
@@ -75,22 +70,9 @@ final class AbandonedCandidateQuarantine {
         if (Files.exists(destination, LinkOption.NOFOLLOW_LINKS)) {
             throw new IOException("Abandoned candidate archive collision");
         }
-        try {
-            Files.move(active, destination, StandardCopyOption.ATOMIC_MOVE);
-        } catch (AtomicMoveNotSupportedException unsupported) {
-            throw new IOException("Candidate directory cannot be moved atomically; "
-                    + "preserve all data for manual review", unsupported);
-        }
-        fsync(root);
-        fsync(archiveRoot);
+        MaintenanceFiles.move(active, destination, false);
         // Never automatically remove a recovered/abandoned candidate or
         // claim its provenance makes it safe for activation.
         return destination;
-    }
-
-    private static void fsync(Path directory) throws IOException {
-        try (FileChannel channel = FileChannel.open(directory, StandardOpenOption.READ)) {
-            channel.force(true);
-        }
     }
 }

@@ -338,8 +338,10 @@ final class MaintenanceCoordinator implements AutoCloseable {
                         // After the rename, disk state may be newer than the
                         // last acknowledged in-memory state. Fail closed.
                         durabilityUncertain = true;
-                        safeLog(audit, "SEVERE: Maintenance state rename not confirmed durable. "
-                                + "Blocking new rollback/undo jobs until recovery: " + exception.getMessage());
+                        safeLog(audit, "SEVERE: " + describeFailure(exception));
+                        result.completeExceptionally(exception);
+                    } catch (IOException exception) {
+                        safeLog(audit, "Maintenance state write failed: " + describeFailure(exception));
                         result.completeExceptionally(exception);
                     } catch (Exception exception) {
                         result.completeExceptionally(exception);
@@ -350,6 +352,14 @@ final class MaintenanceCoordinator implements AutoCloseable {
             }
         }
         return result;
+    }
+
+    private static String describeFailure(IOException failure) {
+        StringBuilder message = new StringBuilder(failure.toString());
+        for (Throwable cause = failure.getCause(); cause != null; cause = cause.getCause()) {
+            message.append(" caused by ").append(cause);
+        }
+        return message.toString();
     }
 
     private static void safeLog(Consumer<String> logger, String message) {

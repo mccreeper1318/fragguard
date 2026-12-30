@@ -3,18 +3,15 @@ package org.pinnaclesmp.fragguard;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.channels.FileChannel;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.Statement;
-import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -921,15 +918,8 @@ final class CompactionReplacementPolicy implements AutoCloseable {
                 out.flush();
                 channel.force(true);
             }
-            try {
-                Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException noAtomic) {
-                throw new IOException("Atomic policy persistence unsupported", noAtomic);
-            }
+            MaintenanceFiles.move(tmp, file, false);
             moved = true;
-            try (FileChannel channel = FileChannel.open(file.getParent(), StandardOpenOption.READ)) {
-                channel.force(true);
-            }
         } finally {
             if (!moved) Files.deleteIfExists(tmp);
         }

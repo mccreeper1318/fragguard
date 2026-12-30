@@ -3,11 +3,9 @@ package org.pinnaclesmp.fragguard;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.channels.FileChannel;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -322,15 +320,8 @@ final class CompactionCandidateVerifier implements AutoCloseable {
                 output.flush();
                 channel.force(true);
             }
-            try {
-                Files.move(temp, manifest, StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException unsupported) {
-                throw new IOException("Atomic verified manifest persistence is unavailable", unsupported);
-            }
+            MaintenanceFiles.move(temp, manifest, false);
             moved = true;
-            try (FileChannel dir = FileChannel.open(manifest.getParent(), StandardOpenOption.READ)) {
-                dir.force(true);
-            }
         } finally {
             if (!moved) Files.deleteIfExists(temp);
         }
