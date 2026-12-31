@@ -3,11 +3,9 @@ package org.pinnaclesmp.fragguard;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.channels.FileChannel;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.Properties;
 import java.util.UUID;
@@ -112,16 +110,8 @@ final class FrozenMaintenanceProof {
             // has an invalid/empty proof and fails closed. A different
             // operation has a DIFFERENT path and is never touched.
             Files.createFile(dest);
-            try {
-                Files.move(tmp, dest, StandardCopyOption.ATOMIC_MOVE,
-                        StandardCopyOption.REPLACE_EXISTING);
-            } catch (AtomicMoveNotSupportedException error) {
-                throw new IOException("Atomic maintenance freeze proof storage unavailable", error);
-            }
+            MaintenanceFiles.move(tmp, dest, true);
             moved = true;
-            try (FileChannel directory = FileChannel.open(rootPath, StandardOpenOption.READ)) {
-                directory.force(true);
-            }
         } finally {
             if (!moved) Files.deleteIfExists(tmp);
         }

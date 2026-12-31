@@ -3,14 +3,11 @@ package org.pinnaclesmp.fragguard;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.channels.FileChannel;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.List;
-import java.util.Objects;
 import java.util.Properties;
 import java.util.concurrent.TimeUnit;
 
@@ -573,15 +570,8 @@ final class CompactionActivation {
                 output.flush();
                 channel.force(true);
             }
-            try {
-                Files.move(temp, path, StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException unsupported) {
-                throw new IOException("Cannot atomically persist shutdown activation receipt", unsupported);
-            }
+            MaintenanceFiles.move(temp, path, false);
             moved = true;
-            try (FileChannel dir = FileChannel.open(path.getParent(), StandardOpenOption.READ)) {
-                dir.force(true);
-            }
         } finally {
             if (!moved) Files.deleteIfExists(temp);
         }

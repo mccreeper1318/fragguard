@@ -3,11 +3,9 @@ package org.pinnaclesmp.fragguard;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.channels.FileChannel;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
@@ -18,7 +16,6 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.time.Instant;
 import java.util.HexFormat;
 import java.util.Objects;
 import java.util.Properties;
@@ -406,19 +403,8 @@ final class OnlineDatabaseCompaction implements AutoCloseable {
                 output.flush();
                 channel.force(true);
             }
-            try {
-                Files.move(temp, evidence, StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException exception) {
-                throw new IOException("Atomic compaction evidence persistence is unavailable", exception);
-            }
+            MaintenanceFiles.move(temp, evidence, false);
             moved = true;
-            // Candidate directory rename durability is independent of the
-            // state store in the parent data directory. Fail closed if this
-            // host cannot persist the snapshot evidence directory update.
-            try (FileChannel directory = FileChannel.open(evidence.getParent(),
-                    StandardOpenOption.READ)) {
-                directory.force(true);
-            }
         } finally {
             // Never remove a partially written candidate or marker.
             // A failed temp metadata write is not a verified snapshot.

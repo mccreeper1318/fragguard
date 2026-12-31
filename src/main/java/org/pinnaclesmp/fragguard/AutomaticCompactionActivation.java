@@ -3,14 +3,11 @@ package org.pinnaclesmp.fragguard;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.channels.FileChannel;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.List;
-import java.util.ArrayList;
 import java.util.UUID;
 import java.util.Objects;
 import java.util.Properties;
@@ -20,8 +17,8 @@ import java.util.Properties;
  * Database.init(); it never opens a writable SQLite connection or touches
  * Minecraft world files.
  *
- * Every physical step is an individual atomic rename followed by an fsynced
- * directory. The durable journal records progress AFTER each move; on crash,
+ * Each physical step uses a durable atomic rename.
+ * The journal records progress AFTER each move. On crash,
  * the retry reconciles actual files against the authenticated shutdown receipt
  * rather than trusting the journal's last completed step. No backup is removed.
  */
@@ -278,8 +275,7 @@ final class AutomaticCompactionActivation {
 
         Path archiveRoot = base.resolve("compaction-candidates-old");
         if (!Files.exists(archiveRoot, LinkOption.NOFOLLOW_LINKS)) {
-            Files.createDirectory(archiveRoot);
-            fsyncDirectory(base);
+            MaintenanceFiles.createDirectory(archiveRoot);
         }
         if (Files.isSymbolicLink(archiveRoot)
                 || !Files.isDirectory(archiveRoot, LinkOption.NOFOLLOW_LINKS)) {
@@ -290,7 +286,6 @@ final class AutomaticCompactionActivation {
             throw new IOException("Completed archive already exists; refuse overwriting");
         }
         atomicMove(dir, archived);
-        fsyncDirectory(base);
         // The next preflight/reservation creates a fresh empty active slot.
         // Old failed candidate directories in compaction-candidates-old are
         // neither inspected for activation nor automatically deleted.
@@ -336,15 +331,8 @@ final class AutomaticCompactionActivation {
                 out.flush();
                 channel.force(true);
             }
-            try {
-                if (overwrite) Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE,
-                        StandardCopyOption.REPLACE_EXISTING);
-                else Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException exception) {
-                throw new IOException("Atomic completion marker unsupported", exception);
-            }
+            MaintenanceFiles.move(tmp, file, overwrite);
             moved = true;
-            fsyncDirectory(file.getParent());
         } finally {
             if (!moved) Files.deleteIfExists(tmp);
         }
@@ -485,13 +473,7 @@ final class AutomaticCompactionActivation {
             throw new IOException("Refusing SQLite rename over an existing recovery component "
                     + to.getFileName());
         }
-        try {
-            Files.move(from, to, StandardCopyOption.ATOMIC_MOVE);
-        } catch (AtomicMoveNotSupportedException unsupported) {
-            throw new IOException("Hosting filesystem cannot atomically move SQLite files; "
-                    + "preserve all components for manual recovery", unsupported);
-        }
-        fsyncDirectory(to.getParent());
+        MaintenanceFiles.move(from, to, false);
     }
 
     private static void advance(Path root, MaintenanceSnapshot state, Step recorded,
@@ -532,16 +514,8 @@ final class AutomaticCompactionActivation {
                 output.flush();
                 channel.force(true);
             }
-            try {
-                Files.move(temp, path, StandardCopyOption.ATOMIC_MOVE,
-                        overwrite ? StandardCopyOption.REPLACE_EXISTING
-                                : StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException unsupported) {
-                throw new IOException("Durable automatic activation journal is unsupported",
-                        unsupported);
-            }
+            MaintenanceFiles.move(temp, path, overwrite);
             moved = true;
-            fsyncDirectory(path.getParent());
         } finally {
             if (!moved) Files.deleteIfExists(temp);
         }
@@ -574,12 +548,6 @@ final class AutomaticCompactionActivation {
             return Step.valueOf(p.getProperty("phase", ""));
         } catch (IllegalArgumentException missing) {
             throw new IOException("Invalid automatic activation journal phase", missing);
-        }
-    }
-
-    private static void fsyncDirectory(Path directory) throws IOException {
-        try (FileChannel channel = FileChannel.open(directory, StandardOpenOption.READ)) {
-            channel.force(true);
         }
     }
 }

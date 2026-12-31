@@ -4,11 +4,9 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -30,47 +28,41 @@ final class MaintenanceStateStore {
             "version", "phase", "operationId", "operatorUuid", "requestedAtMillis",
             "countdownEndsAtMillis", "policy", "snapshotCutoffMillis",
             "candidateFile", "manifestFile", "detail", "revision");
+
+    // Test fault hook on each side of the real platform durability operation.
     @FunctionalInterface
-    interface DirectorySync {
+    interface PublicationHook {
         void sync(Path directory) throws IOException;
     }
 
     /** After a successful atomic rename, failed directory sync is ambiguous:
      * the new file is visible but may not survive a power loss. */
     static final class UncertainDurabilityException extends IOException {
-        UncertainDurabilityException(String message, IOException cause) {
+        UncertainDurabilityException(String message, Throwable cause) {
             super(message, cause);
         }
     }
 
     private final Path directory;
     private final Path stateFile;
-    private final DirectorySync directorySync;
+    private final PublicationHook faultHook;
 
     MaintenanceStateStore(Path directory) {
-        this(directory, MaintenanceStateStore::syncDirectory);
+        this(directory, ignored -> { });
     }
 
     Path directory() {
         return directory;
     }
 
-    MaintenanceStateStore(Path directory, DirectorySync directorySync) {
+    MaintenanceStateStore(Path directory, PublicationHook faultHook) {
         this.directory = directory.toAbsolutePath().normalize();
         this.stateFile = this.directory.resolve(FILE);
-        this.directorySync = java.util.Objects.requireNonNull(directorySync, "directorySync");
-    }
-
-    private static void syncDirectory(Path directory) throws IOException {
-        // Required for durable renames on POSIX filesystems. On filesystems
-        // where a directory cannot be synced, do not acknowledge a transition.
-        try (FileChannel channel = FileChannel.open(directory, StandardOpenOption.READ)) {
-            channel.force(true);
-        }
+        this.faultHook = java.util.Objects.requireNonNull(faultHook, "faultHook");
     }
 
     MaintenanceSnapshot load() throws IOException {
-        if (!Files.exists(stateFile, LinkOption.NOFOLLOW_LINKS)) {
+        if (Files.notExists(stateFile, LinkOption.NOFOLLOW_LINKS)) {
             return MaintenanceSnapshot.idle();
         }
         if (Files.isSymbolicLink(stateFile) || !Files.isRegularFile(stateFile, LinkOption.NOFOLLOW_LINKS)
@@ -108,9 +100,15 @@ final class MaintenanceStateStore {
     }
 
     void save(MaintenanceSnapshot snapshot) throws IOException {
-        Files.createDirectories(directory);
-        if (Files.isSymbolicLink(stateFile)) {
-            throw new IOException("Refusing to replace a symbolic-link maintenance state");
+        try {
+            Files.createDirectories(directory);
+            if (Files.isSymbolicLink(stateFile)) {
+                throw new IOException("Refusing to replace a symbolic-link maintenance state");
+            }
+            MaintenanceFiles.preflight(directory);
+            faultHook.sync(directory);
+        } catch (IOException | RuntimeException failure) {
+            throw refused(failure);
         }
         Properties p = new Properties();
         p.setProperty("version", FORMAT);
@@ -127,18 +125,13 @@ final class MaintenanceStateStore {
         p.setProperty("revision", Long.toString(snapshot.revision()));
         p.setProperty("checksum", checksum(p));
 
-        // Check support before touching the current metadata. Some hosting
-        // filesystems (including certain Windows providers) cannot sync a
-        // directory via Java NIO: refuse maintenance rather than promise
-        // durability that the host cannot provide.
+        Path temp;
         try {
-            directorySync.sync(directory);
-        } catch (IOException exception) {
-            throw new IOException("Cannot guarantee durable maintenance state on this filesystem; "
-                    + "the existing database and maintenance state are unchanged", exception);
+            temp = Files.createTempFile(directory, "maintenance-state-", ".tmp");
+        } catch (IOException | RuntimeException failure) {
+            throw refused(failure);
         }
-
-        Path temp = Files.createTempFile(directory, "maintenance-state-", ".tmp");
+        boolean attempted = false;
         boolean moved = false;
         try {
             try (FileChannel channel = FileChannel.open(temp, StandardOpenOption.WRITE)) {
@@ -147,29 +140,55 @@ final class MaintenanceStateStore {
                 out.flush();
                 channel.force(true);
             }
-            try {
-                Files.move(temp, stateFile, StandardCopyOption.ATOMIC_MOVE,
-                        StandardCopyOption.REPLACE_EXISTING);
-            } catch (AtomicMoveNotSupportedException exception) {
-                // Never fall back to a non-atomic overwrite of the only durable state.
-                throw new IOException("Hosting filesystem does not support atomic maintenance-state updates", exception);
-            }
+            attempted = true;
+            MaintenanceFiles.move(temp, stateFile, true);
             moved = true;
-            // force(temp) protects file contents; force(directory) is required
-            // to persist the rename itself before publishing the new stage.
-            try {
-                directorySync.sync(directory);
-            } catch (IOException exception) {
+            faultHook.sync(directory);
+            if (!snapshot.equals(load())) {
+                throw new IOException("Published maintenance metadata did not match the requested state");
+            }
+        } catch (IOException | RuntimeException failure) {
+            // A failed write-through or directory force can occur after rename.
+            // Only a positively identified remaining temp proves no replacement.
+            if (moved || (attempted && !tempStillPresent(temp))) {
                 throw new UncertainDurabilityException(
-                        "Maintenance metadata was renamed but directory sync failed. "
-                                + "The committed state is uncertain; block new jobs and preserve files.",
-                        exception);
+                        "Maintenance state replacement may have occurred but durability is uncertain. "
+                                + "New jobs and transitions are blocked. Preserve all files and "
+                                + "review the server log before restarting. " + storageDetails(), failure);
             }
-        } finally {
-            if (!moved) {
+            IOException refusal = refused(failure);
+            try {
                 Files.deleteIfExists(temp);
+            } catch (IOException | RuntimeException cleanup) {
+                refusal.addSuppressed(cleanup);
             }
+            throw refusal;
         }
+    }
+
+    private static boolean tempStillPresent(Path temp) {
+        try {
+            return Files.isRegularFile(temp, LinkOption.NOFOLLOW_LINKS);
+        } catch (SecurityException inaccessible) {
+            return false;
+        }
+    }
+
+    private IOException refused(Exception failure) {
+        return new IOException("Maintenance state update refused before replacement. "
+                + "The previous state is unchanged. Check storage permissions, free space and "
+                + "the server log. Windows requires local fixed NTFS and Java native access. "
+                + storageDetails(), failure);
+    }
+
+    private String storageDetails() {
+        String type;
+        try {
+            type = Files.getFileStore(directory).type();
+        } catch (IOException | RuntimeException unavailable) {
+            type = "unknown";
+        }
+        return "OS=" + System.getProperty("os.name") + ", filesystem=" + type;
     }
 
     private static String required(Properties p, String key) {

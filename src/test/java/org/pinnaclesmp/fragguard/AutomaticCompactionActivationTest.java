@@ -282,6 +282,11 @@ class AutomaticCompactionActivationTest {
             setup.policy.prepare(setup.operator,
                     CompactionReplacementPolicy.SNAPSHOT_ACKNOWLEDGEMENT)
                     .get(21_630, TimeUnit.SECONDS);
+            // Match the production shutdown sequence. The live read-only
+            // watcher otherwise still holds the database open on Windows.
+            assertTrue(setup.policy.validateBeforeStoppingWriter().get(30, TimeUnit.SECONDS));
+            setup.policy.finalizeSnapshotAfterShutdown(true, true, true)
+                    .get(30, TimeUnit.SECONDS);
         }
         assertEquals(MaintenancePhase.READY_TO_SWAP, setup.state.snapshot().phase());
         return setup;
@@ -295,6 +300,7 @@ class AutomaticCompactionActivationTest {
                     setup.policy.finalizedStrictProof());
         }
         return CompactionActivation.recordCleanShutdown(
-                setup.source.getParent(), setup.state.snapshot(), true);
+                setup.source.getParent(), setup.state.snapshot(), true,
+                setup.policy.finalizedSnapshotProof());
     }
 }
